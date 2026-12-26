@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Optional Qwen4 host adapter: start the local model server on a loopback port,
-# then run the memory gateway on the LAN-facing port clients already use.
+# then run the Rust memory gateway on the LAN-facing port clients already use.
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 QWEN4_SCRIPT="${QWEN4_SCRIPT:-/home/devin/Desktop/start_qwen4.sh}"
@@ -20,6 +20,7 @@ usage() {
 Usage: start_stack.sh [--status|--stop]
 
   (no args)  Start the model server on loopback and the memory gateway on 1234.
+             The first launch builds the release binary (allow up to 180 seconds).
   --status   Show model and gateway health and PID file state.
   --stop     Stop only this stack's gateway and loopback model server.
 EOF
@@ -39,6 +40,25 @@ pid_cmdline() {
   [[ -n "$pid" && -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true
 }
 
+# True only for this stack's gateway: the Rust binary (target/release/memory-gateway
+# or an installed memory-gateway), the run_gateway.sh wrapper while the first build
+# is still running, or the gateway process from the previous release for rollback.
+is_gateway_process() {
+  local pid="${1:-}" cmd exe first
+  cmd="$(pid_cmdline "$pid")"
+  [[ -n "$cmd" ]] || return 1
+  [[ "$cmd" == *"$PROJECT_DIR/run_gateway.sh"* ]] && return 0
+  read -r first _ <<<"$cmd" || true
+  [[ "${first##*/}" == "memory-gateway" ]] && return 0
+  [[ "$cmd" == *"-m memory_gateway"* ]] && return 0
+  if [[ -r "/proc/$pid/exe" ]]; then
+    exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
+    exe="${exe% (deleted)}"
+    [[ "${exe##*/}" == "memory-gateway" ]] && return 0
+  fi
+  return 1
+}
+
 env_value() {
   local key="$1" default="${2:-}" value=""
   if [[ -n "${!key:-}" ]]; then
@@ -56,24 +76,39 @@ env_value() {
 
 GATEWAY_PORT="$(env_value MEMORY_PORT 1234)"
 UPSTREAM_URL="$(env_value MEMORY_UPSTREAM http://127.0.0.1:8181)"
-UPSTREAM_URL="${UPSTREAM_URL%/}"
+while [[ "$UPSTREAM_URL" == */ ]]; do
+  UPSTREAM_URL="${UPSTREAM_URL%/}"
+done
 MODEL_PORT=""
 
+# Pure Bash parser: the stack launcher only manages a loopback upstream written
+# as http://127.0.0.1:<port>. Any other upstream is rejected.
 resolve_upstream() {
-  local host port
-  read -r host port < <(python3 - "$UPSTREAM_URL" <<'PY'
-import sys
-from urllib.parse import urlparse
-
-u = urlparse(sys.argv[1])
-print(u.hostname or "-", u.port or "-")
-PY
-)
-  if [[ "$host" == "127.0.0.1" && "$port" =~ ^[0-9]+$ ]]; then
-    MODEL_PORT="$port"
-    return 0
+  local port
+  MODEL_PORT=""
+  if [[ "$UPSTREAM_URL" =~ ^http://127\.0\.0\.1:([0-9]{1,5})$ ]]; then
+    port="$((10#${BASH_REMATCH[1]}))"
+    if (( port >= 1 && port <= 65535 )); then
+      MODEL_PORT="$port"
+      return 0
+    fi
   fi
   return 1
+}
+
+# Generate a 64-hex-character token from /dev/urandom; no openssl required.
+random_token() {
+  local token=""
+  if command -v od >/dev/null 2>&1; then
+    token="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n\r' || true)"
+  fi
+  if [[ ! "$token" =~ ^[0-9a-f]{64}$ ]] && command -v xxd >/dev/null 2>&1; then
+    token="$(xxd -l 32 -p -c 32 /dev/urandom 2>/dev/null | tr -d ' \n\r' || true)"
+  fi
+  if [[ ! "$token" =~ ^[0-9a-f]{64}$ ]]; then
+    return 1
+  fi
+  printf '%s' "$token"
 }
 
 ensure_config_and_token() {
@@ -83,7 +118,10 @@ ensure_config_and_token() {
   allow="$(env_value MEMORY_ALLOW_NO_AUTH 0)"
   token="$(env_value MEMORY_GATEWAY_TOKEN "")"
   if [[ "$allow" != "1" && -z "$token" ]]; then
-    token="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    if ! token="$(random_token)"; then
+      log "ERROR: could not generate a token from /dev/urandom (need od or xxd plus tr)."
+      exit 1
+    fi
     mkdir -p "$(dirname "$CONFIG_FILE")"
     if [[ -f "$CONFIG_FILE" ]]; then
       ( umask 077; printf '\nMEMORY_GATEWAY_TOKEN=%s\n' "$token" >> "$CONFIG_FILE" )
@@ -118,12 +156,11 @@ stop_pid() {
 }
 
 stop_stack() {
-  local pid cmd
+  local pid
   if [[ -f "$GATEWAY_PIDFILE" ]]; then
     pid="$(cat "$GATEWAY_PIDFILE" 2>/dev/null || true)"
     if pid_alive "$pid"; then
-      cmd="$(pid_cmdline "$pid")"
-      if [[ "$cmd" == *"memory_gateway"* ]]; then
+      if is_gateway_process "$pid"; then
         stop_pid "$pid" "memory gateway"
         rm -f "$GATEWAY_PIDFILE"
       else
@@ -137,6 +174,7 @@ stop_stack() {
   if [[ -f "$LLAMA_PIDFILE" ]]; then
     pid="$(cat "$LLAMA_PIDFILE" 2>/dev/null || true)"
     if pid_alive "$pid"; then
+      local cmd
       cmd="$(pid_cmdline "$pid")"
       if [[ -n "$MODEL_PORT" && "$cmd" == *"llama-server"* && "$cmd" == *"--host 127.0.0.1"* && "$cmd" == *"--port ${MODEL_PORT}"* ]]; then
         stop_pid "$pid" "loopback model server on port ${MODEL_PORT}"
@@ -230,7 +268,8 @@ run_start() {
   fi
 
   local i code pid
-  for i in $(seq 1 300); do
+  # First launch may need to compile the Rust release binary; allow 180 seconds.
+  for i in $(seq 1 900); do
     code="$(http_code "http://127.0.0.1:${GATEWAY_PORT}/memory/healthz")"
     if [[ "$code" == "200" ]]; then
       log "Stack ready."
@@ -250,7 +289,7 @@ run_start() {
     fi
     sleep 0.2
   done
-  log "ERROR: gateway did not become healthy within 60 seconds. Log tail:"
+  log "ERROR: gateway did not become healthy within 180 seconds (includes any first Rust release build). Log tail:"
   tail -n 20 "$GATEWAY_LOG" 2>/dev/null || true
   return 1
 }
