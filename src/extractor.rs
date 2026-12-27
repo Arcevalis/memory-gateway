@@ -24,7 +24,7 @@ use crate::upstream::{UpstreamClient, decode_content_encoding};
 /// server can recognize internal extraction requests.
 pub const EXTRACTION_MARKER: &str = "MEMORY_GATEWAY_EXTRACTOR_V1";
 
-/// Exact system prompt from the Python implementation (single braces).
+/// Extraction system prompt (single braces).
 pub const EXTRACTION_SYSTEM_PROMPT: &str = r#"[MEMORY_GATEWAY_EXTRACTOR_V1]
 You maintain long-term memory for a personal assistant. Read the existing memories and recent conversation and decide what durable information should be remembered or forgotten for future conversations.
 
@@ -34,9 +34,11 @@ Return ONLY one JSON object, with no markdown fences and no prose, in this exact
 Rules:
 - Save durable, useful information: user identity, stable preferences, relationships, projects, goals, constraints, decisions, important events, and explicit requests to remember something.
 - An explicit user request to remember, save, or not forget something must be saved even if it seems small.
-- Do not save small talk, transient questions, one-off answers, or the assistant's own reasoning, guesses, or tool output.
-- Write each fact as a concise, self-contained statement. Replace pronouns with who they refer to.
-- Reuse an existing key from the list below when updating that memory. Do not create a new key for the same fact.
+- Use the user's messages as evidence. Assistant messages are context only; never save the assistant's reasoning, guesses, questions, options, suggestions, assumptions, or tool output as facts about the user.
+- Do not save small talk, transient questions, one-off answers, unresolved choices, or details that only appear in an assistant reply.
+- Do not treat in-character roleplay, fictional, hypothetical, or game-scene statements as lasting facts or preferences. Save such a detail only when the user explicitly asks to remember it or states it as a lasting preference outside the scene.
+- Write each fact as a concise, self-contained statement in the third person. Replace pronouns with who they refer to. Preserve conditions and qualifications, and never merge conflicting preferences into one unconditional statement; when uncertain, save nothing.
+- Reuse an existing key from the list below when updating that memory; existing memories are the current state. Do not create a new key for the same fact.
 - To update a fact, put the existing key in remember with the new content. Do not also put that key in forget.
 - Use lowercase letters, digits, and underscores for keys, 2 to 60 characters.
 - Put an existing key in forget only when the user explicitly asks to forget or remove that memory. Otherwise use an empty list.
@@ -371,6 +373,18 @@ fn auto_key(content: &str) -> String {
     format!("auto_{}", &hex[..12])
 }
 
+/// Auto-extracted memories must be declarative statements, not questions.
+///
+/// A self-contained fact can end with a closing quote after its question mark
+/// (for example, a quoted title or question), so ignore wrapping quotes before
+/// checking the final character.
+fn is_question_shaped(content: &str) -> bool {
+    let trimmed = content.trim_end_matches(|ch: char| {
+        ch.is_whitespace() || matches!(ch, '"' | '\'' | '\u{2019}' | '\u{201d}' | '\u{00bb}')
+    });
+    trimmed.ends_with('?') || trimmed.ends_with('？')
+}
+
 /// Apply a parsed update to the store.
 ///
 /// Remember items are sliced to `extract_max_items` before validation, content
@@ -400,7 +414,7 @@ pub fn apply_extraction_update(
             continue;
         };
         let stripped = py_strip(raw_content);
-        if stripped.is_empty() {
+        if stripped.is_empty() || is_question_shaped(stripped) {
             continue;
         }
         let content = clip_text(stripped, config.extract_fact_max_chars);

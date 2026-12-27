@@ -41,10 +41,19 @@ hidden background pass. No Python, no second model, no embeddings, no cloud.
 - **Hidden extraction.** After a completed answer, one background job asks the
   same model for `remember`/`forget` updates. Existing keys are reused for
   updates, explicit forgets are honored, and remember wins when both appear for
-  the same key. The extraction output never reaches the client.
+  the same key. User messages are the evidence; assistant messages are context
+  only, and question-shaped auto facts are discarded. The extraction output
+  never reaches the client.
 - **Silent by default.** A hidden `<memory_policy>` instruction asks the
   assistant not to discuss memory, saving, or forgetting. It is a prompt
   instruction, not a post-hoc output filter.
+- **Repeated-question guard.** When earlier assistant turns in the supplied chat
+  history contain questions, a hidden `<conversation_guard>` asks the model not
+  to repeat or rephrase them. A stronger reminder is used when the same
+  normalized question appears in two recent assistant turns; that reminder also
+  asks the model to end with a statement instead of a question. It scans up to
+  eight recent assistant turns of visible text, ignores reasoning and tool
+  calls, and does not copy that text into the guard message.
 - **Streaming preserved.** SSE responses are relayed chunk-by-chunk while a
   copy is parsed for archiving. Only visible `choices[0].delta.content` is
   captured; reasoning fields, tool calls, usage-only chunks, and partial
@@ -165,8 +174,11 @@ requests.
   `/tokenize` count, and falls back to `MEMORY_N_CTX_FALLBACK` and a conservative
   token estimate.
 - **Extraction quality.** Auto-extracted facts are model output and can be
-  wrong, stale, or missed. Inspect and correct them with `memctl` or the admin
-  API; the raw exchange remains available for audit.
+  wrong, stale, or missed. The extractor treats user messages as evidence and
+  assistant messages as context only, rejects question-shaped auto facts, and
+  shows existing facts at their full default length so conditions are
+  preserved. Inspect and correct them with `memctl` or the admin API; the raw
+  exchange remains available for audit.
 
 ## Build from Source
 
@@ -203,6 +215,7 @@ live fact or exchange content is used as test input or logged.
   - `retrieval.rs`: tokenizing, ranking, dedupe, prompt rendering
   - `sse.rs`: incremental SSE parser and visible-answer capture
   - `extractor.rs`: hidden prompts, update parsing, background extraction worker
+  - `question_guard.rs`: visible-history question detection and guard prompts
   - `upstream.rs`: upstream client, `/health`, `/props`, `/tokenize` probes
   - `lib.rs`, `main.rs`, `bin/memctl.rs`
 - **`tests/`**: Rust integration tests, mock upstream/gateway harness in
@@ -251,12 +264,13 @@ Defaults:
 | `MEMORY_AUTO_EXTRACT` | `1` | Run the hidden model extraction pass after completed answers. |
 | `MEMORY_INJECT_EXCHANGES` | `0` | `0` keeps raw exchanges audit-only; `1` restores transcript fallback. |
 | `MEMORY_SILENT` | `1` | Inject the hidden instruction not to discuss memory or saving. |
+| `MEMORY_QUESTION_GUARD` | `1` | Inject a hidden guard when recent assistant turns contain questions; `0` disables it. |
 | `MEMORY_EXTRACT_MODEL` | empty | Model used for extraction; empty uses the request's `model`. |
 | `MEMORY_EXTRACT_MAX_TOKENS` | `512` | Extraction output limit (minimum 32). |
 | `MEMORY_EXTRACT_CONTEXT_MESSAGES` | `4` | Visible user/assistant messages sent to the extractor (minimum 1). |
 | `MEMORY_EXTRACT_CONTEXT_CHARS` | `6000` | Character budget for extraction conversation context (minimum 200). |
 | `MEMORY_EXTRACT_EXISTING_FACTS` | `30` | Existing keyed facts included so keys can be reused (minimum 1). |
-| `MEMORY_EXTRACT_EXISTING_CHARS` | `220` | Per-existing-fact cap in the extraction prompt (minimum 60). |
+| `MEMORY_EXTRACT_EXISTING_CHARS` | `500` | Per-existing-fact cap in the extraction prompt (minimum 60). |
 | `MEMORY_EXTRACT_MAX_ITEMS` | `6` | Maximum remembered items applied from one extraction (minimum 1). |
 | `MEMORY_EXTRACT_FACT_CHARS` | `500` | Per-fact character cap (minimum 40). |
 | `MEMORY_EXTRACT_TIMEOUT_MS` | `120000` | Extraction upstream total timeout (minimum 1000). |
@@ -274,6 +288,8 @@ conversion to seconds. `MEMORY_DB` and `MEMORY_CONFIG` expand a leading `~`.
 `MEMORY_INJECT_EXCHANGES=1` restores transcript fallback; the default is curated
 facts only. `MEMORY_AUTO_EXTRACT=0` disables model-driven extraction and leaves
 explicit facts and optional raw recall.
+`MEMORY_QUESTION_GUARD=0` disables the repeated-question guard while leaving
+memory extraction and injection unchanged.
 
 ## HTTP API
 
@@ -315,12 +331,14 @@ For an eligible turn the gateway:
 
 1. waits (bounded by `MEMORY_EXTRACT_WAIT_MS`) for in-flight archive finalization
    and pending extraction;
-2. inserts the silent-memory policy when enabled and retrieves candidates from
+2. inserts the silent-memory policy when enabled, builds the question guard when
+   enabled from the original client messages, and retrieves candidates from
    facts (plus exchanges when enabled);
 3. renders the memory block within `MEMORY_CHAR_BUDGET` and checks it with the
    context guard;
-4. injects the block before the latest user message and re-serializes the body
-   when the policy or block is present;
+4. injects the question guard and the memory block before the latest user
+   message, keeping the memory block immediately before that message, and
+   re-serializes the body when the policy, guard, or block is present;
 5. forwards the request with hop-by-hop headers, `Host`, `Authorization`, and
    incoming `Accept-Encoding` stripped, sends `Accept-Encoding: identity`, and
    recomputes `Content-Length`.
@@ -608,6 +626,11 @@ deleted or purged.
 - The silent-memory policy is a prompt instruction, not an output filter. The
   model may still use an ordinary acknowledgement such as "Got it." Preserved
   `reasoning_content` can mention memory instructions if a client exposes it.
+- The repeated-question guard is also a prompt instruction, not an output
+  filter. Detection is lexical over the last eight visible assistant turns in
+  client-supplied history, so semantic paraphrases are not detected, and no
+  guard is added when a client omits earlier assistant turns. A legitimate
+  repeat is suppressed only if the user explicitly asks for it.
 - Single-user shared bank. Per-user or per-project banks, client-side memory UI,
   per-client tools, and export/import integrations are out of scope.
 - Fact FTS uses the English Porter stemmer; non-English matching is more

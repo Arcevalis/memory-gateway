@@ -222,12 +222,12 @@ fn extraction_system_prompt_is_exact() {
     assert!(EXTRACTION_SYSTEM_PROMPT.ends_with(
         "- If nothing is worth remembering or forgetting, return {\"remember\":[],\"forget\":[]}.\n"
     ));
-    // Character count and digest are pinned to the Python constant.
-    assert_eq!(EXTRACTION_SYSTEM_PROMPT.chars().count(), 1488);
-    assert_eq!(EXTRACTION_SYSTEM_PROMPT.lines().count(), 16);
+    // Character count and digest are pinned to the current prompt.
+    assert_eq!(EXTRACTION_SYSTEM_PROMPT.chars().count(), 2160);
+    assert_eq!(EXTRACTION_SYSTEM_PROMPT.lines().count(), 18);
     assert_eq!(
         sha256_hex(EXTRACTION_SYSTEM_PROMPT.as_bytes()),
-        "f4cb8db544908b2fdf2cde8adf66e04192b54d55f98c6022a26349c287bc667d"
+        "ce72616daaf87d35e4b51a224adb67aebea680529f1ab4f87992d50a59988917"
     );
     assert!(EXTRACTION_SYSTEM_PROMPT.contains(
         "Return ONLY one JSON object, with no markdown fences and no prose, in this exact shape:\n{\"remember\":[{\"key\":\"short_snake_case_key\",\"content\":\"self-contained fact in third person\"}],\"forget\":[\"existing_key\"]}\n"
@@ -235,14 +235,24 @@ fn extraction_system_prompt_is_exact() {
     // F-string braces were unescaped: single braces only.
     assert!(!EXTRACTION_SYSTEM_PROMPT.contains("{{"));
     assert!(!EXTRACTION_SYSTEM_PROMPT.contains("}}"));
-    // All nine rules bullets are present.
+    // All eleven rules bullets are present.
     assert_eq!(
         EXTRACTION_SYSTEM_PROMPT
             .lines()
             .filter(|line| line.starts_with("- "))
             .count(),
-        9
+        11
     );
+    assert!(
+        EXTRACTION_SYSTEM_PROMPT
+            .contains("Use the user's messages as evidence. Assistant messages are context only")
+    );
+    assert!(EXTRACTION_SYSTEM_PROMPT.contains(
+        "Do not treat in-character roleplay, fictional, hypothetical, or game-scene statements as lasting facts or preferences."
+    ));
+    assert!(EXTRACTION_SYSTEM_PROMPT.contains(
+        "never merge conflicting preferences into one unconditional statement; when uncertain, save nothing."
+    ));
 }
 
 // ----- apply_extraction_update (Python tests 2 and 3) -----
@@ -432,6 +442,55 @@ fn apply_extraction_update_auto_key_uses_clipped_content() {
         .expect("read fact")
         .expect("clipped auto fact z");
     assert_eq!(z.content, clipped_z);
+}
+
+#[test]
+fn apply_extraction_update_rejects_question_shaped_auto_facts() {
+    let (_dir, store) = temp_store();
+    let config = Config::default();
+    let items = vec![
+        json!({"key": "tea_question", "content": "Does the user like tea?"}),
+        json!({"key": "unicode_question", "content": "用户喜欢茶吗？"}),
+        json!({"key": "quoted_question", "content": "\"Does the user like tea?\""}),
+        json!({"key": "curly_question", "content": "Should the user move? \u{201d}"}),
+        json!({"key": "statement", "content": "The user prefers tea."}),
+    ];
+    let counts =
+        apply_extraction_update(&store, &update(items, vec![]), &config).expect("apply update");
+    assert_eq!(
+        counts,
+        ExtractionCounts {
+            remembered: 1,
+            forgotten: 0,
+        }
+    );
+    assert_eq!(fact_keys(&store), vec!["statement".to_string()]);
+    let facts = store.list_facts(100, 0).expect("list facts");
+    assert_eq!(facts[0].content, "The user prefers tea.");
+}
+
+#[test]
+fn apply_extraction_update_checks_question_shape_before_clipping() {
+    let (_dir, store) = temp_store();
+    let config = Config {
+        extract_fact_max_chars: 40,
+        ..Config::default()
+    };
+    let long_question = format!("{}?", "q".repeat(100));
+    let items = vec![json!({
+        "key": "long_question",
+        "content": long_question,
+    })];
+    let counts =
+        apply_extraction_update(&store, &update(items, vec![]), &config).expect("apply update");
+    assert_eq!(
+        counts,
+        ExtractionCounts {
+            remembered: 0,
+            forgotten: 0,
+        }
+    );
+    assert!(store.list_facts(100, 0).expect("list facts").is_empty());
 }
 
 #[test]
@@ -833,6 +892,19 @@ fn build_extraction_user_prompt_handles_empty_clips_and_roles() {
     // Entry roles are uppercased, including unusual roles.
     let roles = build_extraction_user_prompt(&[entry("user", "u"), entry("tool", "t")], &[], 220);
     assert!(roles.contains("USER: u\nTOOL: t\n"));
+}
+
+#[test]
+fn default_existing_fact_view_shows_full_stored_fact() {
+    let config = Config::default();
+    let content = "x".repeat(config.extract_fact_max_chars);
+    let prompt = build_extraction_user_prompt(
+        &[],
+        &[fact(1, Some("full_fact"), &content)],
+        config.extract_existing_fact_chars,
+    );
+    assert!(prompt.contains(&format!("- full_fact: {content}\n")));
+    assert_eq!(config.extract_existing_fact_chars, 500);
 }
 
 // ----- response_content -----

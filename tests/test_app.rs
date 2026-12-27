@@ -5,6 +5,7 @@ use std::time::Duration;
 use common::*;
 use memory_gateway::config::Config;
 use memory_gateway::extractor::EXTRACTION_MARKER;
+use memory_gateway::question_guard::{QUESTION_GUARD, REPEATED_QUESTION_GUARD};
 use memory_gateway::retrieval::SILENT_MEMORY_POLICY;
 use serde_json::{Value, json};
 
@@ -292,6 +293,152 @@ async fn test_live_history_prevents_reinjection() {
             .iter()
             .all(|message| message["role"] != "system")
     );
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_question_guard_serializes_without_memory_or_silent_policy() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = false;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+        config.question_guard = true;
+    })
+    .await;
+    mock.state.queue_chat(ChatSpec::json("Starting."));
+    let messages = json!([
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Shall we begin?"},
+        {"role": "user", "content": "Yes."},
+    ]);
+    let response = post_chat(&gw, &chat_payload(messages.clone())).await;
+    assert_eq!(response.status(), 200);
+    let requests = mock.state.chat_requests();
+    let upstream = requests[0].json.as_ref().unwrap()["messages"]
+        .as_array()
+        .unwrap();
+    assert_eq!(upstream.len(), 4);
+    assert_eq!(upstream[0], messages[0]);
+    assert_eq!(upstream[1], messages[1]);
+    assert_eq!(
+        upstream[2],
+        json!({"role": "system", "content": QUESTION_GUARD})
+    );
+    assert_eq!(upstream[3], messages[2]);
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_question_guard_can_be_disabled() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = false;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+        config.question_guard = false;
+    })
+    .await;
+    mock.state.queue_chat(ChatSpec::json("Answer."));
+    let messages = json!([
+        {"role": "assistant", "content": "Shall we begin?"},
+        {"role": "user", "content": "Keep going."},
+        {"role": "assistant", "content": "Shall we begin?"},
+        {"role": "user", "content": "Continue."},
+    ]);
+    let response = post_chat(&gw, &chat_payload(messages.clone())).await;
+    assert_eq!(response.status(), 200);
+    let requests = mock.state.chat_requests();
+    assert_eq!(requests[0].json.as_ref().unwrap()["messages"], messages);
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_repeated_question_guard_precedes_memory_and_is_not_persisted() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = true;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+        config.question_guard = true;
+    })
+    .await;
+    let created = post_authed(
+        &gw,
+        "/memory/facts",
+        &json!({"content": "User's favorite color is teal.", "key": "color", "pinned": true}),
+    )
+    .await;
+    assert_eq!(created.status(), 200);
+    mock.state.queue_chat(ChatSpec::json("Continuing."));
+    mock.state
+        .queue_extraction(json!({"remember": [], "forget": []}), Duration::ZERO);
+    let messages = json!([
+        {"role": "system", "content": "You are helpful."},
+        {"role": "user", "content": "Let's plan the afternoon."},
+        {"role": "assistant", "content": "Would you like tea or coffee?"},
+        {"role": "user", "content": "Let's keep going."},
+        {"role": "assistant", "content": "Would you like tea or coffee?"},
+        {
+            "role": "user",
+            "content": "Continue without asking that again. What is my favorite color?"
+        }
+    ]);
+    let response = post_chat(&gw, &chat_payload(messages.clone())).await;
+    assert_eq!(response.status(), 200);
+    let response_json: Value = response.json().await.unwrap();
+    assert_eq!(
+        response_json["choices"][0]["message"]["content"],
+        "Continuing."
+    );
+    gw.state.wait_for_memory_idle(Duration::from_secs(5)).await;
+
+    let requests = mock.state.chat_requests();
+    let upstream = requests[0].json.as_ref().unwrap()["messages"]
+        .as_array()
+        .unwrap();
+    assert_eq!(upstream.len(), 8);
+    assert_eq!(upstream[0], messages[0]);
+    assert_eq!(upstream[1], messages[1]);
+    assert_eq!(upstream[2], messages[2]);
+    assert_eq!(upstream[3], messages[3]);
+    assert_eq!(upstream[4], messages[4]);
+    assert_eq!(
+        upstream[5],
+        json!({"role": "system", "content": REPEATED_QUESTION_GUARD})
+    );
+    assert_eq!(upstream[6]["role"], "system");
+    let memory = upstream[6]["content"].as_str().unwrap();
+    assert!(memory.starts_with("<long_term_memory>\n"));
+    assert!(memory.contains("User's favorite color is teal."));
+    assert_eq!(upstream[7], messages[5]);
+
+    let exchanges: Value = get_authed(&gw, "/memory/exchanges")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let exchanges = exchanges["exchanges"].as_array().unwrap();
+    assert_eq!(exchanges.len(), 1);
+    assert_eq!(exchanges[0]["user_text"], messages[5]["content"]);
+    assert_eq!(exchanges[0]["assistant_text"], "Continuing.");
+    assert!(
+        !exchanges[0]["user_text"]
+            .as_str()
+            .unwrap()
+            .contains("<conversation_guard>")
+    );
+    assert!(
+        !exchanges[0]["assistant_text"]
+            .as_str()
+            .unwrap()
+            .contains("<conversation_guard>")
+    );
+
+    let extractions = mock.state.extraction_requests();
+    assert_eq!(extractions.len(), 1);
+    let serialized = extractions[0].json.as_ref().unwrap().to_string();
+    assert!(!serialized.contains("<conversation_guard>"));
     gw.stop().await;
     mock.stop().await;
 }
@@ -845,6 +992,7 @@ fn test_default_memory_policy_flags() {
     assert!(config.auto_extract);
     assert!(!config.inject_exchanges);
     assert!(config.silent_memory);
+    assert!(config.question_guard);
 }
 
 #[tokio::test]

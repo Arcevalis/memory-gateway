@@ -4,6 +4,7 @@
 pub mod app;
 pub mod config;
 pub mod extractor;
+pub mod question_guard;
 pub mod retrieval;
 pub mod sse;
 pub mod store;

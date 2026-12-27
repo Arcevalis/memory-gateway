@@ -19,7 +19,7 @@ use tempfile::tempdir;
 
 const AUTH_ERROR: &str = "MEMORY_GATEWAY_TOKEN is required unless MEMORY_ALLOW_NO_AUTH=1 is set";
 
-const MEMORY_ENV_KEYS: [&str; 32] = [
+const MEMORY_ENV_KEYS: [&str; 33] = [
     "MEMORY_CONFIG",
     "MEMORY_DB",
     "MEMORY_BIND",
@@ -40,6 +40,7 @@ const MEMORY_ENV_KEYS: [&str; 32] = [
     "MEMORY_AUTO_EXTRACT",
     "MEMORY_INJECT_EXCHANGES",
     "MEMORY_SILENT",
+    "MEMORY_QUESTION_GUARD",
     "MEMORY_EXTRACT_MODEL",
     "MEMORY_EXTRACT_MAX_TOKENS",
     "MEMORY_EXTRACT_CONTEXT_MESSAGES",
@@ -166,6 +167,7 @@ MEMORY_MAX_ARCHIVE_CHARS=150000
 MEMORY_AUTO_EXTRACT=false
 MEMORY_INJECT_EXCHANGES=yes
 MEMORY_SILENT=0
+MEMORY_QUESTION_GUARD=0
 MEMORY_EXTRACT_MODEL=model-file
 MEMORY_EXTRACT_MAX_TOKENS=256
 MEMORY_EXTRACT_CONTEXT_MESSAGES=6
@@ -204,6 +206,7 @@ fn all_settings_env_pairs(db_path: &Path) -> Vec<(&'static str, String)> {
         ("MEMORY_AUTO_EXTRACT", "1".to_owned()),
         ("MEMORY_INJECT_EXCHANGES", "off".to_owned()),
         ("MEMORY_SILENT", "on".to_owned()),
+        ("MEMORY_QUESTION_GUARD", "1".to_owned()),
         ("MEMORY_EXTRACT_MODEL", "model-env".to_owned()),
         ("MEMORY_EXTRACT_MAX_TOKENS", "300".to_owned()),
         ("MEMORY_EXTRACT_CONTEXT_MESSAGES", "7".to_owned()),
@@ -240,6 +243,7 @@ fn expected_from_file(db_path: PathBuf) -> Config {
         auto_extract: false,
         inject_exchanges: true,
         silent_memory: false,
+        question_guard: false,
         extract_model: "model-file".to_owned(),
         extract_max_tokens: 256,
         extract_context_messages: 6,
@@ -276,6 +280,7 @@ fn expected_from_env(db_path: PathBuf) -> Config {
         auto_extract: true,
         inject_exchanges: false,
         silent_memory: true,
+        question_guard: true,
         extract_model: "model-env".to_owned(),
         extract_max_tokens: 300,
         extract_context_messages: 7,
@@ -315,12 +320,13 @@ fn defaults_match_python_dataclass() {
     assert!(config.auto_extract);
     assert!(!config.inject_exchanges);
     assert!(config.silent_memory);
+    assert!(config.question_guard);
     assert_eq!(config.extract_model, "");
     assert_eq!(config.extract_max_tokens, 512);
     assert_eq!(config.extract_context_messages, 4);
     assert_eq!(config.extract_context_chars, 6000);
     assert_eq!(config.extract_existing_fact_limit, 30);
-    assert_eq!(config.extract_existing_fact_chars, 220);
+    assert_eq!(config.extract_existing_fact_chars, 500);
     assert_eq!(config.extract_max_items, 6);
     assert_eq!(config.extract_fact_max_chars, 500);
     assert_eq!(config.extract_timeout_seconds, 120.0);
@@ -826,8 +832,12 @@ fn bool_parsing_matches_python() {
         "\u{00a0}false\u{00a0}",
         "\u{1c}0\u{1c}",
     ] {
-        let config = load(&[("MEMORY_AUTO_EXTRACT", value)]);
+        let config = load(&[
+            ("MEMORY_AUTO_EXTRACT", value),
+            ("MEMORY_QUESTION_GUARD", value),
+        ]);
         assert!(!config.auto_extract, "value {value:?} should be false");
+        assert!(!config.question_guard, "value {value:?} should be false");
     }
 
     for value in [
@@ -849,6 +859,7 @@ fn bool_parsing_matches_python() {
             ("MEMORY_AUTO_EXTRACT", value),
             ("MEMORY_INJECT_EXCHANGES", value),
             ("MEMORY_SILENT", value),
+            ("MEMORY_QUESTION_GUARD", value),
         ]);
         assert!(
             !config.allow_no_auth,
@@ -864,6 +875,10 @@ fn bool_parsing_matches_python() {
         );
         assert!(
             config.silent_memory,
+            "value {value:?} should keep true default"
+        );
+        assert!(
+            config.question_guard,
             "value {value:?} should keep true default"
         );
     }
@@ -1024,7 +1039,7 @@ fn integer_clamping_matches_python() {
         "MEMORY_EXTRACT_EXISTING_CHARS",
         extract_existing_fact_chars,
         60,
-        220
+        500
     );
     check_minimum!("MEMORY_EXTRACT_MAX_ITEMS", extract_max_items, 1, 6);
     check_minimum!("MEMORY_EXTRACT_FACT_CHARS", extract_fact_max_chars, 40, 500);

@@ -31,6 +31,7 @@ use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::extractor::{MemoryExtractor, build_visible_conversation};
+use crate::question_guard::question_guard_for_history;
 use crate::retrieval::{
     CollectOptions, RenderedBlock, SILENT_MEMORY_POLICY, build_fts_match, collect_candidates,
     estimate_request_tokens, estimate_tokens, render_block, tokenize_for_search, user_query_text,
@@ -1214,7 +1215,18 @@ async fn handle_chat(state: AppState, parts: Parts, body: Body) -> Response {
         .wait_for_memory_idle(seconds(config.extract_wait_seconds))
         .await;
 
-    let working_messages = insert_silent_policy(original_messages, config.silent_memory);
+    let question_guard = if config.question_guard {
+        question_guard_for_history(&original_messages[..original_user_index])
+    } else {
+        None
+    };
+    let mut working_messages = insert_silent_policy(original_messages, config.silent_memory);
+    if let Some(guard) = question_guard {
+        let Some(index) = find_last_user_index(&working_messages) else {
+            return proxy_with_body(&state, parts, raw_body).await;
+        };
+        working_messages.insert(index, json!({"role": "system", "content": guard}));
+    }
     let Some(working_user_index) = find_last_user_index(&working_messages) else {
         return proxy_with_body(&state, parts, raw_body).await;
     };
@@ -1261,7 +1273,7 @@ async fn handle_chat(state: AppState, parts: Parts, body: Body) -> Response {
             json!({"role": "system", "content": block.text.clone()}),
         );
     }
-    let out_bytes: Bytes = if block.is_some() || config.silent_memory {
+    let out_bytes: Bytes = if block.is_some() || config.silent_memory || question_guard.is_some() {
         let mut injected_body = body_map.clone();
         injected_body.insert("messages".to_owned(), Value::Array(final_messages));
         match serde_json::to_vec(&Value::Object(injected_body)) {

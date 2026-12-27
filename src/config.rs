@@ -92,6 +92,7 @@ pub struct Config {
     pub auto_extract: bool,
     pub inject_exchanges: bool,
     pub silent_memory: bool,
+    pub question_guard: bool,
     pub extract_model: String,
     pub extract_max_tokens: usize,
     pub extract_context_messages: usize,
@@ -128,12 +129,13 @@ impl Default for Config {
             auto_extract: true,
             inject_exchanges: false,
             silent_memory: true,
+            question_guard: true,
             extract_model: String::new(),
             extract_max_tokens: 512,
             extract_context_messages: 4,
             extract_context_chars: 6000,
             extract_existing_fact_limit: 30,
-            extract_existing_fact_chars: 220,
+            extract_existing_fact_chars: 500,
             extract_max_items: 6,
             extract_fact_max_chars: 500,
             extract_timeout_seconds: 120.0,
@@ -234,6 +236,7 @@ impl Config {
         let auto_extract = as_bool(values.get("MEMORY_AUTO_EXTRACT"), true);
         let inject_exchanges = as_bool(values.get("MEMORY_INJECT_EXCHANGES"), false);
         let silent_memory = as_bool(values.get("MEMORY_SILENT"), true);
+        let question_guard = as_bool(values.get("MEMORY_QUESTION_GUARD"), true);
         let extract_model = values.get("MEMORY_EXTRACT_MODEL").unwrap_or("").to_owned();
         let extract_max_tokens =
             clamp_usize(as_int(values.get("MEMORY_EXTRACT_MAX_TOKENS"), 512), 32);
@@ -246,7 +249,7 @@ impl Config {
         let extract_existing_fact_limit =
             clamp_usize(as_int(values.get("MEMORY_EXTRACT_EXISTING_FACTS"), 30), 1);
         let extract_existing_fact_chars =
-            clamp_usize(as_int(values.get("MEMORY_EXTRACT_EXISTING_CHARS"), 220), 60);
+            clamp_usize(as_int(values.get("MEMORY_EXTRACT_EXISTING_CHARS"), 500), 60);
         let extract_max_items = clamp_usize(as_int(values.get("MEMORY_EXTRACT_MAX_ITEMS"), 6), 1);
         let extract_fact_max_chars =
             clamp_usize(as_int(values.get("MEMORY_EXTRACT_FACT_CHARS"), 500), 40);
@@ -281,6 +284,7 @@ impl Config {
             auto_extract,
             inject_exchanges,
             silent_memory,
+            question_guard,
             extract_model,
             extract_max_tokens,
             extract_context_messages,
