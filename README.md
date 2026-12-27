@@ -90,7 +90,9 @@ CARGO_BUILD_JOBS=4 cargo build --release --locked
 This produces `target/release/memory-gateway` and `target/release/memctl`.
 `run_gateway.sh` builds the release binary when it is missing or stale, then
 `exec`s it with `umask 077`. It uses `CARGO_BUILD_JOBS` (default `4`) and never
-starts or stops the model server. Logs go to stderr and honor `RUST_LOG`.
+starts or stops the model server. Logs go to stderr, honor `RUST_LOG`, and use
+ANSI color only when stderr is a terminal. INFO covers lifecycle, extraction
+summaries, warnings, and errors; per-request access lines are DEBUG.
 
 Create a token on first run:
 
@@ -598,8 +600,9 @@ deleted or purged.
   file is set mode `0600`, and exports are written mode `0600`.
 - **No TLS.** The gateway does not terminate TLS. Run it on a trusted LAN or put
   a TLS reverse proxy in front of it.
-- **Logs.** Normal logs contain method, path, status, and latency, not message
-  content. Error logs record error types and statuses.
+- **Logs.** INFO logs contain lifecycle, extraction summaries, warnings, and
+  errors, not message content. DEBUG access logs contain method, path, status,
+  and latency, not message content.
 - **No moderation or filtering.** The memory path has no content filter,
   moderation, or refusal layer. The raw exchange is written directly to SQLite.
 - **Sensitive data.** Exchanges and backups contain full conversation text;

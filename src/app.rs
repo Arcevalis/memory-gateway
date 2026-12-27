@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
-use tracing::{error, info, warn};
+use tracing::{debug, error, warn};
 
 use crate::config::Config;
 use crate::extractor::{MemoryExtractor, build_visible_conversation};
@@ -194,7 +194,7 @@ async fn access_log(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_owned();
     let started = Instant::now();
     let response = next.run(request).await;
-    info!(
+    debug!(
         method = %method,
         path = %path,
         status = response.status().as_u16(),

@@ -1,5 +1,6 @@
 //! memory-gateway server binary.
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use memory_gateway::app::{GatewayApp, create_app};
@@ -15,6 +16,7 @@ fn init_logging() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)
+        .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
         .try_init();
 }
