@@ -33,12 +33,12 @@ use crate::config::Config;
 use crate::extractor::{MemoryExtractor, build_visible_conversation};
 use crate::question_guard::question_guard_for_history;
 use crate::retrieval::{
-    CollectOptions, RenderedBlock, SILENT_MEMORY_POLICY, build_fts_match, collect_candidates,
-    estimate_request_tokens, estimate_tokens, render_block, tokenize_for_search, user_query_text,
-    user_text_from_message,
+    CollectOptions, RenderedBlock, SILENT_SENSEN_POLICY, build_fts_match, collect_candidates,
+    estimate_request_tokens, estimate_tokens, message_text_parts, render_block,
+    tokenize_for_search, user_query_text, user_text_from_message,
 };
 use crate::sse::{AssistantCapture, extract_nonstream};
-use crate::store::{MemoryStore, StoreError};
+use crate::store::{MemoryStore, StoreError, pair_hash};
 use crate::upstream::{UpstreamClient, decode_content_encoding};
 
 const HOP_BY_HOP: &[&str] = &[
@@ -172,8 +172,15 @@ pub fn create_app(config: Config) -> Result<GatewayApp, AppError> {
         .route("/memory/healthz", any(memory_healthz_route))
         .route("/memory/facts", any(facts_collection_route))
         .route("/memory/facts/{fact_id}", any(fact_item_route))
+        .route("/memory/facts/{fact_id}/history", any(fact_history_route))
         .route("/memory/exchanges", any(exchanges_collection_route))
         .route("/memory/exchanges/{exchange_id}", any(exchange_item_route))
+        .route("/memory/conversations", any(conversations_collection_route))
+        .route(
+            "/memory/conversations/{conversation_id}",
+            any(conversation_item_route),
+        )
+        .route("/memory/consolidate", any(memory_consolidate_route))
         .route("/memory/search", any(memory_search_route))
         .route("/memory/stats", any(memory_stats_route))
         .route("/memory/export", any(memory_export_route))
@@ -742,6 +749,157 @@ async fn fact_item_route(
     proxy_from_request(&state, parts, body).await
 }
 
+async fn fact_history_route(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    request: Request,
+) -> Response {
+    let method = request.method().clone();
+    let numeric = numeric_path_id(&raw_id);
+    if is_trace_or_connect(&method) {
+        return method_not_allowed(if numeric { "GET, HEAD" } else { FALLBACK_ALLOW });
+    }
+    let (parts, body) = request.into_parts();
+    if let Some(response) = authorize(&state, &parts.headers) {
+        return maybe_head(response, &method);
+    }
+    if numeric && (method == Method::GET || method == Method::HEAD) {
+        let fact_id = match raw_id.parse::<i64>() {
+            Ok(value) => value,
+            Err(_) => {
+                error!(fact_id = %raw_id, "fact id out of range");
+                return maybe_head(
+                    plain_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+                    &method,
+                );
+            }
+        };
+        let response = match async {
+            let fact = state.store.get_fact_async(fact_id).await?;
+            if fact.is_none() {
+                return Ok::<_, StoreError>(None);
+            }
+            let history = state.store.history_for_fact_async(fact_id).await?;
+            let evidence = state.store.evidence_for_fact_async(fact_id).await?;
+            Ok(Some((fact, history, evidence)))
+        }
+        .await
+        {
+            Ok(Some((fact, history, evidence))) => json_response(
+                StatusCode::OK,
+                &json!({
+                    "fact": fact,
+                    "history": history,
+                    "evidence_count": evidence.len(),
+                    "evidence": evidence,
+                }),
+            ),
+            Ok(None) => json_error(StatusCode::NOT_FOUND, "fact not found", "gateway_error"),
+            Err(err) => internal_error(err),
+        };
+        return maybe_head(response, &method);
+    }
+    proxy_from_request(&state, parts, body).await
+}
+
+async fn conversations_collection_route(
+    State(state): State<AppState>,
+    request: Request,
+) -> Response {
+    let method = request.method().clone();
+    if is_trace_or_connect(&method) {
+        return method_not_allowed("GET, HEAD");
+    }
+    let (parts, body) = request.into_parts();
+    if let Some(response) = authorize(&state, &parts.headers) {
+        return maybe_head(response, &method);
+    }
+    if method == Method::GET || method == Method::HEAD {
+        let params = query_params(&parts.uri);
+        let limit = int_query(&params, "limit", 100, 1, 1000);
+        let offset = int_query(&params, "offset", 0, 0, 1_000_000);
+        let response = match state
+            .store
+            .list_conversations_async(limit as usize, offset as usize)
+            .await
+        {
+            Ok(conversations) => {
+                json_response(StatusCode::OK, &json!({"conversations": conversations}))
+            }
+            Err(err) => internal_error(err),
+        };
+        return maybe_head(response, &method);
+    }
+    proxy_from_request(&state, parts, body).await
+}
+
+async fn conversation_item_route(
+    State(state): State<AppState>,
+    Path(raw_id): Path<String>,
+    request: Request,
+) -> Response {
+    let method = request.method().clone();
+    let numeric = numeric_path_id(&raw_id);
+    if is_trace_or_connect(&method) {
+        return method_not_allowed(if numeric { "DELETE" } else { FALLBACK_ALLOW });
+    }
+    let (parts, body) = request.into_parts();
+    if let Some(response) = authorize(&state, &parts.headers) {
+        return maybe_head(response, &method);
+    }
+    if method == Method::DELETE && numeric {
+        let conversation_id = match raw_id.parse::<i64>() {
+            Ok(value) => value,
+            Err(_) => {
+                error!(conversation_id = %raw_id, "conversation id out of range");
+                return maybe_head(
+                    plain_text_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+                    &method,
+                );
+            }
+        };
+        let response = match state.store.delete_conversation_async(conversation_id).await {
+            Ok(true) => json_response(
+                StatusCode::OK,
+                &json!({"deleted": true, "id": conversation_id}),
+            ),
+            Ok(false) => json_error(
+                StatusCode::NOT_FOUND,
+                "conversation not found",
+                "gateway_error",
+            ),
+            Err(err) => internal_error(err),
+        };
+        return maybe_head(response, &method);
+    }
+    proxy_from_request(&state, parts, body).await
+}
+
+async fn memory_consolidate_route(State(state): State<AppState>, request: Request) -> Response {
+    let method = request.method().clone();
+    if is_trace_or_connect(&method) {
+        return method_not_allowed("POST");
+    }
+    let (parts, body) = request.into_parts();
+    if let Some(response) = authorize(&state, &parts.headers) {
+        return maybe_head(response, &method);
+    }
+    if method == Method::POST {
+        let response = match state.store.requeue_failed_evidence_async().await {
+            Ok(failed_reset) => {
+                let queued = state.extractor.request_drain();
+                json_response(
+                    StatusCode::OK,
+                    &json!({"failed_reset": failed_reset, "queued": queued}),
+                )
+            }
+            Err(err) => internal_error(err),
+        };
+        return maybe_head(response, &method);
+    }
+    proxy_from_request(&state, parts, body).await
+}
+
 async fn exchanges_collection_route(State(state): State<AppState>, request: Request) -> Response {
     let method = request.method().clone();
     if is_trace_or_connect(&method) {
@@ -958,7 +1116,7 @@ fn insert_silent_policy(messages: &[Value], enabled: bool) -> Vec<Value> {
     }
     working.insert(
         insert_at,
-        json!({"role": "system", "content": SILENT_MEMORY_POLICY}),
+        json!({"role": "system", "content": SILENT_SENSEN_POLICY}),
     );
     working
 }
@@ -1084,9 +1242,79 @@ impl Drop for ArchivePendingGuard {
 #[derive(Clone)]
 struct ArchiveContext {
     user_text: String,
-    conversation_hint: Option<String>,
+    conversation_key: Option<String>,
     source_messages: Arc<Vec<Value>>,
     source_model: Option<String>,
+}
+
+fn is_truthy_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn recent_conversation_pairs(messages: &[Value]) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut last_user: Option<String> = None;
+    for message in messages {
+        let Some(role) = message.get("role").and_then(Value::as_str) else {
+            continue;
+        };
+        match role {
+            "user" => {
+                let text = user_text_from_message(message);
+                last_user = (!text.is_empty()).then_some(text);
+            }
+            "assistant" => {
+                if message.get("tool_calls").is_some_and(is_truthy_value) {
+                    continue;
+                }
+                let Some(user_text) = last_user.take() else {
+                    continue;
+                };
+                let assistant_text = message_text_parts(message).join("\n");
+                if !assistant_text.is_empty() {
+                    pairs.push((user_text, assistant_text));
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs
+}
+
+async fn resolve_conversation_key(
+    state: &AppState,
+    header_hint: Option<String>,
+    messages: &[Value],
+) -> Option<String> {
+    if header_hint.is_some() {
+        return header_hint;
+    }
+    if !state.config.session_summary {
+        return None;
+    }
+    let pairs = recent_conversation_pairs(messages);
+    for (user_text, assistant_text) in pairs.iter().rev().take(4) {
+        match state
+            .store
+            .conversation_key_for_pair_async(user_text, assistant_text)
+            .await
+        {
+            Ok(Some(key)) => return Some(key),
+            Ok(None) => {}
+            Err(err) => {
+                error!(error = %err, "failed to resolve conversation key");
+                break;
+            }
+        }
+    }
+    None
 }
 
 fn spawn_archive_finalize(
@@ -1100,19 +1328,29 @@ fn spawn_archive_finalize(
         let _guard = ArchivePendingGuard {
             state: state.clone(),
         };
+        let mut conversation_key = archive.conversation_key;
+        if conversation_key.is_none() && state.config.session_summary {
+            conversation_key = Some(format!(
+                "auto:{}",
+                pair_hash(&archive.user_text, &assistant_text)
+            ));
+        }
         let added = state
             .store
             .add_exchange_async(
                 &archive.user_text,
                 &assistant_text,
-                archive.conversation_hint.as_deref(),
+                conversation_key.as_deref(),
                 None,
             )
             .await;
-        if let Err(err) = added {
-            error!(error = %err, "failed to store completed exchange");
-            return;
-        }
+        let exchange_id = match added {
+            Ok((_inserted, id)) => id,
+            Err(err) => {
+                error!(error = %err, "failed to store completed exchange");
+                return;
+            }
+        };
         if !state.config.auto_extract {
             return;
         }
@@ -1122,7 +1360,13 @@ fn spawn_archive_finalize(
             state.config.extract_context_messages,
             state.config.extract_context_chars,
         );
-        state.extractor.submit(conversation, archive.source_model);
+        state.extractor.submit_archived(
+            conversation,
+            archive.source_model,
+            exchange_id,
+            conversation_key,
+            None,
+        );
     })
 }
 
@@ -1215,6 +1459,13 @@ async fn handle_chat(state: AppState, parts: Parts, body: Body) -> Response {
         .wait_for_memory_idle(seconds(config.extract_wait_seconds))
         .await;
 
+    let conversation_key = resolve_conversation_key(
+        &state,
+        conversation_hint,
+        &original_messages[..original_user_index],
+    )
+    .await;
+
     let question_guard = if config.question_guard {
         question_guard_for_history(&original_messages[..original_user_index])
     } else {
@@ -1242,6 +1493,10 @@ async fn handle_chat(state: AppState, parts: Parts, body: Body) -> Response {
             top_exchanges: config.top_exchanges,
             recent_auto_facts: config.recent_auto_facts,
             include_exchanges: config.inject_exchanges,
+            session_summary: config.session_summary,
+            session_chars: config.session_chars,
+            recall_turns: config.recall_turns,
+            conversation_key: conversation_key.clone(),
         };
         tokio::task::spawn_blocking(move || collect_candidates(&store, &messages, &query, &options))
             .await
@@ -1288,7 +1543,7 @@ async fn handle_chat(state: AppState, parts: Parts, body: Body) -> Response {
     };
     let archive = ArchiveContext {
         user_text,
-        conversation_hint,
+        conversation_key,
         source_messages,
         source_model,
     };

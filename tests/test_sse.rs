@@ -1,4 +1,4 @@
-use memory_gateway::sse::{AssistantCapture, SSEParser, extract_nonstream};
+use sensen::sse::{AssistantCapture, SSEParser, extract_nonstream};
 use serde_json::{Value, json};
 
 fn encode_event(data: &str) -> Vec<u8> {

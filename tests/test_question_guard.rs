@@ -1,6 +1,6 @@
 //! Tests for repeated-question detection from client-supplied chat history.
 
-use memory_gateway::question_guard::{
+use sensen::question_guard::{
     QUESTION_GUARD, QUESTION_GUARD_ASSISTANT_TURNS, REPEATED_QUESTION_GUARD,
     question_guard_for_history,
 };

@@ -19,9 +19,10 @@ use bytes::Bytes;
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use futures_util::stream;
-use memory_gateway::app::{AppState, GatewayApp, create_app};
-use memory_gateway::config::Config;
-use memory_gateway::extractor::EXTRACTION_MARKER;
+use sensen::app::{AppState, GatewayApp, create_app};
+use sensen::config::Config;
+use sensen::consolidation::{CONSOLIDATION_MARKER, MERGE_CONFIRM_MARKER};
+use sensen::extractor::EXTRACTION_MARKER;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -189,6 +190,10 @@ struct MockInner {
     chat_requests: Vec<RecordedRequest>,
     extraction_requests: Vec<RecordedRequest>,
     extraction_specs: VecDeque<ExtractionSpec>,
+    consolidation_requests: Vec<RecordedRequest>,
+    consolidation_specs: VecDeque<ExtractionSpec>,
+    merge_requests: Vec<RecordedRequest>,
+    merge_specs: VecDeque<ExtractionSpec>,
     proxy_requests: Vec<RecordedRequest>,
     sse_bodies: Vec<Bytes>,
     streams_dropped: usize,
@@ -215,6 +220,10 @@ impl MockInner {
             chat_requests: Vec::new(),
             extraction_requests: Vec::new(),
             extraction_specs: VecDeque::new(),
+            consolidation_requests: Vec::new(),
+            consolidation_specs: VecDeque::new(),
+            merge_requests: Vec::new(),
+            merge_specs: VecDeque::new(),
             proxy_requests: Vec::new(),
             sse_bodies: Vec::new(),
             streams_dropped: 0,
@@ -287,12 +296,56 @@ impl MockState {
             });
     }
 
+    pub fn queue_consolidation(&self, content: Value, delay: Duration) {
+        self.inner
+            .lock()
+            .unwrap()
+            .consolidation_specs
+            .push_back(ExtractionSpec {
+                content,
+                delay_ms: delay.as_millis() as u64,
+                status: 200,
+            });
+    }
+
+    pub fn queue_consolidation_status(&self, content: Value, status: u16) {
+        self.inner
+            .lock()
+            .unwrap()
+            .consolidation_specs
+            .push_back(ExtractionSpec {
+                content,
+                delay_ms: 0,
+                status,
+            });
+    }
+
+    pub fn queue_merge(&self, content: Value) {
+        self.inner
+            .lock()
+            .unwrap()
+            .merge_specs
+            .push_back(ExtractionSpec {
+                content,
+                delay_ms: 0,
+                status: 200,
+            });
+    }
+
     pub fn chat_requests(&self) -> Vec<RecordedRequest> {
         self.inner.lock().unwrap().chat_requests.clone()
     }
 
     pub fn extraction_requests(&self) -> Vec<RecordedRequest> {
         self.inner.lock().unwrap().extraction_requests.clone()
+    }
+
+    pub fn consolidation_requests(&self) -> Vec<RecordedRequest> {
+        self.inner.lock().unwrap().consolidation_requests.clone()
+    }
+
+    pub fn merge_requests(&self) -> Vec<RecordedRequest> {
+        self.inner.lock().unwrap().merge_requests.clone()
     }
 
     pub fn proxy_requests(&self) -> Vec<RecordedRequest> {
@@ -396,19 +449,26 @@ async fn capture_request(request: Request<Body>) -> (RecordedRequest, Option<Val
     )
 }
 
-fn is_extraction_payload(payload: &Value) -> bool {
-    payload
+fn hidden_kind(payload: &Value) -> Option<&'static str> {
+    let system = payload
         .get("messages")
         .and_then(Value::as_array)
-        .is_some_and(|messages| {
-            messages.iter().any(|message| {
-                message.get("role").and_then(Value::as_str) == Some("system")
-                    && message
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .is_some_and(|content| content.contains(EXTRACTION_MARKER))
+        .and_then(|messages| {
+            messages.iter().find_map(|message| {
+                (message.get("role").and_then(Value::as_str) == Some("system"))
+                    .then(|| message.get("content").and_then(Value::as_str))
+                    .flatten()
             })
-        })
+        })?;
+    if system.contains(EXTRACTION_MARKER) {
+        Some("extraction")
+    } else if system.contains(CONSOLIDATION_MARKER) {
+        Some("consolidation")
+    } else if system.contains(MERGE_CONFIRM_MARKER) {
+        Some("merge")
+    } else {
+        None
+    }
 }
 
 fn sse_body(inner: &mut MockInner, spec: &ChatSpec) -> Bytes {
@@ -629,14 +689,32 @@ struct MockSseState {
 #[allow(unused_assignments)]
 async fn mock_chat(State(state): State<MockState>, request: Request<Body>) -> Response {
     let (recorded, parsed) = capture_request(request).await;
-    if parsed.as_ref().is_some_and(is_extraction_payload) {
+    if let Some(kind) = parsed.as_ref().and_then(hidden_kind) {
         let (spec, encoding) = {
             let mut inner = state.inner.lock().unwrap();
-            inner.extraction_requests.push(recorded);
-            (
-                inner.extraction_specs.pop_front().unwrap_or_default(),
-                inner.extraction_encoding.clone(),
-            )
+            match kind {
+                "extraction" => {
+                    inner.extraction_requests.push(recorded);
+                    (
+                        inner.extraction_specs.pop_front().unwrap_or_default(),
+                        inner.extraction_encoding.clone(),
+                    )
+                }
+                "consolidation" => {
+                    inner.consolidation_requests.push(recorded);
+                    (
+                        inner.consolidation_specs.pop_front().unwrap_or_default(),
+                        inner.extraction_encoding.clone(),
+                    )
+                }
+                _ => {
+                    inner.merge_requests.push(recorded);
+                    (
+                        inner.merge_specs.pop_front().unwrap_or_default(),
+                        inner.extraction_encoding.clone(),
+                    )
+                }
+            }
         };
         if spec.delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(spec.delay_ms)).await;
@@ -1043,6 +1121,9 @@ pub fn test_config(upstream_url: &str, db_path: std::path::PathBuf) -> Config {
         auto_extract: false,
         silent_memory: false,
         inject_exchanges: true,
+        consolidate: false,
+        session_summary: false,
+        recall_turns: 0,
         ..Config::default()
     }
 }

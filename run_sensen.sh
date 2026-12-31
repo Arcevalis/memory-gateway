@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Foreground launcher for the Rust memory gateway. The stack launcher and a
+# Foreground launcher for the Rust SenSen server. The stack launcher and a
 # user service can background this script. It never touches the model server:
 # start or reuse an upstream separately.
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG_FILE="${MEMORY_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/memory-gateway/gateway.env}"
-BINARY="$PROJECT_DIR/target/release/memory-gateway"
+CONFIG_FILE="${SENSEN_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/sensen/sensen.env}"
+BINARY="$PROJECT_DIR/target/release/sensen"
 BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
 # Build only when the release binary is missing or older than the Rust inputs.
@@ -22,14 +22,14 @@ needs_build() {
 
 if needs_build; then
   if ! command -v cargo >/dev/null 2>&1; then
-    echo "error: cargo is required to build the memory gateway (install a Rust toolchain, e.g. via rustup)" >&2
+    echo "error: cargo is required to build SenSen (install a Rust toolchain, e.g. via rustup)" >&2
     exit 1
   fi
   if [[ ! "$BUILD_JOBS" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: CARGO_BUILD_JOBS must be a positive integer (got '${CARGO_BUILD_JOBS:-}')" >&2
     exit 1
   fi
-  echo "Building memory gateway release binary (jobs: $BUILD_JOBS)..." >&2
+  echo "Building SenSen release binary (jobs: $BUILD_JOBS)..." >&2
   if ! ( cd "$PROJECT_DIR" && cargo build --release --locked -j "$BUILD_JOBS" ); then
     echo "error: cargo build --release --locked failed; fix the build error and rerun." >&2
     exit 1
@@ -42,5 +42,5 @@ if [[ ! -x "$BINARY" ]]; then
 fi
 
 umask 077
-export MEMORY_CONFIG="$CONFIG_FILE"
+export SENSEN_CONFIG="$CONFIG_FILE"
 exec "$BINARY"

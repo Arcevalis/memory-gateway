@@ -1,22 +1,23 @@
 [package]
-name = "memory-gateway"
-version = "0.2.0"
+name = "sensen"
+version = "0.3.0"
 edition = "2024"
-description = "Server-side evolving memory gateway for OpenAI-compatible chat servers"
+description = "SenSen: evidence-grounded memory layer for OpenAI-compatible chat servers"
 license = "MIT"
+repository = "https://github.com/Arcevalis/sensen"
 publish = false
 
 [lib]
-name = "memory_gateway"
+name = "sensen"
 path = "src/lib.rs"
 
 [[bin]]
-name = "memory-gateway"
+name = "sensen"
 path = "src/main.rs"
 
 [[bin]]
-name = "memctl"
-path = "src/bin/memctl.rs"
+name = "sensenctl"
+path = "src/bin/sensenctl.rs"
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }

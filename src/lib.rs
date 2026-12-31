@@ -1,8 +1,9 @@
-//! Memory gateway library: configuration, SQLite store, retrieval, SSE capture,
+//! SenSen library: configuration, SQLite store, retrieval, SSE capture,
 //! hidden extraction, upstream probes, and the HTTP application.
 
 pub mod app;
 pub mod config;
+pub mod consolidation;
 pub mod extractor;
 pub mod question_guard;
 pub mod retrieval;

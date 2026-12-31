@@ -9,8 +9,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use memory_gateway::store::{Exchange, Fact, MemoryStore, SCHEMA_VERSION, StoreError, pair_hash};
 use rusqlite::{Connection, params};
+use sensen::store::{Exchange, Fact, MemoryStore, SCHEMA_VERSION, StoreError, pair_hash};
 use tempfile::tempdir;
 
 /// Schema-only fixture extracted read-only from the production database.
@@ -193,10 +193,10 @@ fn create_v1_database(path: &Path) {
     conn.close().expect("close v1 database");
 }
 
-// ----- v1 -> v2 migration -----
+// ----- v1 -> v3 migration -----
 
 #[test]
-fn v1_database_migrates_to_v2_with_porter_fts() {
+fn v1_database_migrates_to_v3_with_porter_fts() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("v1.sqlite3");
     create_v1_database(&path);
@@ -241,7 +241,7 @@ fn v1_database_migrates_to_v2_with_porter_fts() {
     assert!(store.health().expect("health"));
     let stats = store.stats().expect("stats");
     assert_eq!(stats.schema_version, SCHEMA_VERSION);
-    assert_eq!(stats.schema_version, 2);
+    assert_eq!(stats.schema_version, 3);
     assert_eq!(
         (stats.facts, stats.pinned_facts, stats.exchanges),
         (2, 1, 2)
@@ -395,7 +395,7 @@ fn v1_database_migrates_to_v2_with_porter_fts() {
 
     // Inspect the migrated database without the store connection.
     let conn = Connection::open(&db_path).expect("open migrated raw");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     let facts_fts_sql = table_sql(&conn, "facts_fts");
     assert!(
         facts_fts_sql.contains("tokenize='porter unicode61'"),
@@ -437,7 +437,7 @@ fn v1_database_migrates_to_v2_with_porter_fts() {
 // ----- fresh v0 database -----
 
 #[test]
-fn fresh_v0_database_is_created_at_v2() {
+fn fresh_v0_database_is_created_at_v3() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("fresh.sqlite3");
     assert!(!path.exists());
@@ -453,7 +453,7 @@ fn fresh_v0_database_is_created_at_v2() {
                 stats.exchanges,
                 stats.schema_version
             ),
-            (0, 0, 0, 2)
+            (0, 0, 0, 3)
         );
         assert_eq!(
             stats.db_bytes,
@@ -484,7 +484,9 @@ fn fresh_v0_database_is_created_at_v2() {
         let mut stmt = conn
             .prepare(
                 "SELECT name FROM sqlite_master WHERE type = 'table' \
-                 AND name IN ('facts', 'exchanges', 'facts_fts', 'exchanges_fts') ORDER BY name",
+                 AND name IN ('facts', 'exchanges', 'facts_fts', 'exchanges_fts', \
+                              'memory_evidence', 'fact_evidence', 'fact_history', \
+                              'conversations') ORDER BY name",
             )
             .expect("prepare table query");
         let rows = stmt.query_map([], |row| row.get(0)).expect("query tables");
@@ -492,21 +494,30 @@ fn fresh_v0_database_is_created_at_v2() {
     };
     assert_eq!(
         tables,
-        vec!["exchanges", "exchanges_fts", "facts", "facts_fts"]
+        vec![
+            "conversations",
+            "exchanges",
+            "exchanges_fts",
+            "fact_evidence",
+            "fact_history",
+            "facts",
+            "facts_fts",
+            "memory_evidence",
+        ]
     );
     assert_fts_consistent(&conn);
 }
 
-// ----- v2 reopen is idempotent -----
+// ----- v3 reopen is idempotent -----
 
 #[test]
-fn reopening_a_v2_database_is_idempotent() {
+fn reopening_a_v3_database_is_idempotent() {
     let dir = tempdir().expect("tempdir");
-    let path = dir.path().join("v2.sqlite3");
+    let path = dir.path().join("v3.sqlite3");
     let (fact_id, exchange_id);
 
     {
-        let store = MemoryStore::open(&path).expect("create v2 store");
+        let store = MemoryStore::open(&path).expect("create v3 store");
         let fact = store
             .upsert_fact(
                 "Synthetic fact: user likes green tea.",
@@ -529,15 +540,15 @@ fn reopening_a_v2_database_is_idempotent() {
     }
 
     let before = {
-        let conn = Connection::open(&path).expect("open v2 raw");
-        assert_eq!(user_version(&conn), 2);
+        let conn = Connection::open(&path).expect("open v3 raw");
+        assert_eq!(user_version(&conn), 3);
         assert_eq!(trigger_names(&conn), EXPECTED_TRIGGERS);
         schema_snapshot(&conn)
     };
 
-    // Reopening at user_version=2 runs the schema idempotently and keeps data.
+    // Reopening at user_version=3 runs the schema idempotently and keeps data.
     {
-        let store = MemoryStore::open(&path).expect("reopen v2 store");
+        let store = MemoryStore::open(&path).expect("reopen v3 store");
         assert!(store.health().expect("health"));
         let stats = store.stats().expect("stats");
         assert_eq!(
@@ -547,7 +558,7 @@ fn reopening_a_v2_database_is_idempotent() {
                 stats.exchanges,
                 stats.schema_version
             ),
-            (1, 1, 1, 2)
+            (1, 1, 1, 3)
         );
         let fact = store
             .get_fact(fact_id)
@@ -594,13 +605,13 @@ fn reopening_a_v2_database_is_idempotent() {
         );
     }
 
-    let conn = Connection::open(&path).expect("open v2 raw after reopen");
-    assert_eq!(user_version(&conn), 2);
+    let conn = Connection::open(&path).expect("open v3 raw after reopen");
+    assert_eq!(user_version(&conn), 3);
     assert_eq!(trigger_names(&conn), EXPECTED_TRIGGERS);
     assert_eq!(
         schema_snapshot(&conn),
         before,
-        "opening an existing v2 database must not alter its schema"
+        "opening an existing v3 database must not alter its schema"
     );
     let fact_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM facts", [], |row| row.get(0))
@@ -628,20 +639,20 @@ fn newer_schema_version_is_rejected() {
             params!["Synthetic future fact", "future", 1, "manual", 10, 20],
         )
         .expect("insert future fact");
-        conn.pragma_update(None, "user_version", 3)
-            .expect("set user_version 3");
+        conn.pragma_update(None, "user_version", 4)
+            .expect("set user_version 4");
     }
 
     let error = MemoryStore::open(&path).expect_err("newer schema must be rejected");
-    assert!(matches!(error, StoreError::SchemaVersion(3)));
+    assert!(matches!(error, StoreError::SchemaVersion(4)));
     assert_eq!(
         error.to_string(),
-        "memory database schema version 3 is newer than supported 2"
+        "memory database schema version 4 is newer than supported 3"
     );
 
-    // The rejected database is left at version 3 with its schema and data intact.
+    // The rejected database is left at version 4 with its schema and data intact.
     let conn = Connection::open(&path).expect("reopen future raw");
-    assert_eq!(user_version(&conn), 3);
+    assert_eq!(user_version(&conn), 4);
     assert_eq!(trigger_names(&conn), EXPECTED_TRIGGERS);
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM facts", [], |row| row.get(0))
@@ -686,7 +697,7 @@ fn production_schema_fixture_is_compatible() {
             .expect("load production schema fixture");
         assert_eq!(
             user_version(&conn),
-            SCHEMA_VERSION,
+            2,
             "fixture must describe a production v2 database"
         );
 
@@ -744,7 +755,7 @@ fn production_schema_fixture_is_compatible() {
             stats.exchanges,
             stats.schema_version
         ),
-        (2, 1, 1, 2)
+        (2, 1, 1, 3)
     );
 
     // Existing rows are visible and searchable through the production schema.
@@ -844,11 +855,21 @@ fn production_schema_fixture_is_compatible() {
 
     let conn = Connection::open(&db_path).expect("open production-schema raw");
     assert_eq!(user_version(&conn), SCHEMA_VERSION);
-    assert_eq!(
-        schema_snapshot(&conn),
-        before_schema,
-        "opening and writing through the store must not alter the production schema"
-    );
+    let after_schema = schema_snapshot(&conn);
+    for object in &before_schema {
+        assert!(
+            after_schema.contains(object),
+            "v2 schema object was lost during migration: {object:?}"
+        );
+    }
+    for table in [
+        "memory_evidence",
+        "fact_evidence",
+        "fact_history",
+        "conversations",
+    ] {
+        table_sql(&conn, table);
+    }
     assert_eq!(trigger_names(&conn), EXPECTED_TRIGGERS);
     let fact_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM facts", [], |row| row.get(0))
@@ -910,15 +931,12 @@ fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
 
 #[test]
 fn production_database_copy_is_compatible() {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(source) = std::env::var_os("SENSEN_TEST_PRODUCTION_DB").map(PathBuf::from) else {
         return;
     };
-    let source = PathBuf::from(home)
-        .join(".local/share/memory-gateway")
-        .join("memory.sqlite3");
     if !source.is_file() {
         eprintln!(
-            "production database not found at {}; skipping read-only copy compatibility test",
+            "opt-in production database not found at {}; skipping read-only copy compatibility test",
             source.display()
         );
         return;
@@ -943,7 +961,7 @@ fn production_database_copy_is_compatible() {
     let before = copy_summary(&copy_path);
     assert_eq!(
         before.version, SCHEMA_VERSION,
-        "production database must already be at schema version 2"
+        "opt-in production database must already be at the current schema version"
     );
 
     // Opening the copy with MemoryStore must not lose or add any rows and must

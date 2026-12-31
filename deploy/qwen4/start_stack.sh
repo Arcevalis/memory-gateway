@@ -2,27 +2,27 @@
 set -euo pipefail
 
 # Optional Qwen4 host adapter: start the local model server on a loopback port,
-# then run the Rust memory gateway on the LAN-facing port clients already use.
+# then run the Rust SenSen server on the LAN-facing port clients already use.
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 QWEN4_SCRIPT="${QWEN4_SCRIPT:-/home/devin/Desktop/start_qwen4.sh}"
 LLAMA_PIDFILE="/tmp/llama-qwen4.pid"
-GATEWAY_PIDFILE="/tmp/memory-gateway.pid"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/memory-gateway"
-CONFIG_FILE="${MEMORY_CONFIG:-$CONFIG_DIR/gateway.env}"
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/memory-gateway"
-GATEWAY_LOG="$STATE_DIR/gateway.log"
+GATEWAY_PIDFILE="/tmp/sensen.pid"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/sensen"
+CONFIG_FILE="${SENSEN_CONFIG:-$CONFIG_DIR/sensen.env}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sensen"
+GATEWAY_LOG="$STATE_DIR/sensen.log"
 
-log() { printf '[memory-stack] %s\n' "$*"; }
+log() { printf '[sensen-stack] %s\n' "$*"; }
 
 usage() {
   cat <<'EOF'
 Usage: start_stack.sh [--status|--stop]
 
-  (no args)  Start the model server on loopback and the memory gateway on 1234.
+  (no args)  Start the model server on loopback and SenSen on 1234.
              The first launch builds the release binary (allow up to 180 seconds).
-  --status   Show model and gateway health and PID file state.
-  --stop     Stop only this stack's gateway and loopback model server.
+  --status   Show model and SenSen health and PID file state.
+  --stop     Stop only this stack's SenSen and loopback model server.
 EOF
 }
 
@@ -40,21 +40,21 @@ pid_cmdline() {
   [[ -n "$pid" && -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true
 }
 
-# True only for this stack's gateway: the Rust binary (target/release/memory-gateway
-# or an installed memory-gateway), the run_gateway.sh wrapper while the first build
-# is still running, or the gateway process from the previous release for rollback.
+# True only for this stack's SenSen: the Rust binary (target/release/sensen
+# or an installed sensen), the run_sensen.sh wrapper while the first build
+# is still running, or the SenSen process from the previous release for rollback.
 is_gateway_process() {
   local pid="${1:-}" cmd exe first
   cmd="$(pid_cmdline "$pid")"
   [[ -n "$cmd" ]] || return 1
-  [[ "$cmd" == *"$PROJECT_DIR/run_gateway.sh"* ]] && return 0
+  [[ "$cmd" == *"$PROJECT_DIR/run_sensen.sh"* ]] && return 0
   read -r first _ <<<"$cmd" || true
-  [[ "${first##*/}" == "memory-gateway" ]] && return 0
-  [[ "$cmd" == *"-m memory_gateway"* ]] && return 0
+  [[ "${first##*/}" == "sensen" ]] && return 0
+  [[ "$cmd" == *"-m sensen"* ]] && return 0
   if [[ -r "/proc/$pid/exe" ]]; then
     exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
     exe="${exe% (deleted)}"
-    [[ "${exe##*/}" == "memory-gateway" ]] && return 0
+    [[ "${exe##*/}" == "sensen" ]] && return 0
   fi
   return 1
 }
@@ -74,8 +74,8 @@ env_value() {
   printf '%s' "$value"
 }
 
-GATEWAY_PORT="$(env_value MEMORY_PORT 1234)"
-UPSTREAM_URL="$(env_value MEMORY_UPSTREAM http://127.0.0.1:8181)"
+GATEWAY_PORT="$(env_value SENSEN_PORT 1234)"
+UPSTREAM_URL="$(env_value SENSEN_UPSTREAM http://127.0.0.1:8181)"
 while [[ "$UPSTREAM_URL" == */ ]]; do
   UPSTREAM_URL="${UPSTREAM_URL%/}"
 done
@@ -115,8 +115,8 @@ ensure_config_and_token() {
   mkdir -p "$CONFIG_DIR" "$STATE_DIR"
   chmod 700 "$CONFIG_DIR" "$STATE_DIR" 2>/dev/null || true
   local allow token generated=0
-  allow="$(env_value MEMORY_ALLOW_NO_AUTH 0)"
-  token="$(env_value MEMORY_GATEWAY_TOKEN "")"
+  allow="$(env_value SENSEN_ALLOW_NO_AUTH 0)"
+  token="$(env_value SENSEN_TOKEN "")"
   if [[ "$allow" != "1" && -z "$token" ]]; then
     if ! token="$(random_token)"; then
       log "ERROR: could not generate a token from /dev/urandom (need od or xxd plus tr)."
@@ -124,18 +124,18 @@ ensure_config_and_token() {
     fi
     mkdir -p "$(dirname "$CONFIG_FILE")"
     if [[ -f "$CONFIG_FILE" ]]; then
-      ( umask 077; printf '\nMEMORY_GATEWAY_TOKEN=%s\n' "$token" >> "$CONFIG_FILE" )
+      ( umask 077; printf '\nSENSEN_TOKEN=%s\n' "$token" >> "$CONFIG_FILE" )
     else
-      ( umask 077; printf '# Memory gateway\nMEMORY_GATEWAY_TOKEN=%s\n' "$token" > "$CONFIG_FILE" )
+      ( umask 077; printf '# SenSen\nSENSEN_TOKEN=%s\n' "$token" > "$CONFIG_FILE" )
     fi
     chmod 600 "$CONFIG_FILE" 2>/dev/null || true
     generated=1
   fi
   if [[ "$generated" == "1" ]]; then
-    log "Generated gateway token: $token"
+    log "Generated SenSen token: $token"
     log "Set your client's API key to this token. It is saved in $CONFIG_FILE."
   elif [[ "$allow" == "1" ]]; then
-    log "WARNING: gateway authentication is disabled by MEMORY_ALLOW_NO_AUTH=1."
+    log "WARNING: SenSen authentication is disabled by SENSEN_ALLOW_NO_AUTH=1."
   fi
 }
 
@@ -161,10 +161,10 @@ stop_stack() {
     pid="$(cat "$GATEWAY_PIDFILE" 2>/dev/null || true)"
     if pid_alive "$pid"; then
       if is_gateway_process "$pid"; then
-        stop_pid "$pid" "memory gateway"
+        stop_pid "$pid" "SenSen"
         rm -f "$GATEWAY_PIDFILE"
       else
-        log "Refusing to stop pid $pid: not the memory gateway."
+        log "Refusing to stop pid $pid: not SenSen."
       fi
     else
       rm -f "$GATEWAY_PIDFILE"
@@ -191,7 +191,7 @@ stop_stack() {
 status_stack() {
   local gateway_code model_code pid
   gateway_code="$(http_code "http://127.0.0.1:${GATEWAY_PORT}/memory/healthz")"
-  log "Gateway port ${GATEWAY_PORT}: /memory/healthz HTTP ${gateway_code:-000}"
+  log "SenSen port ${GATEWAY_PORT}: /memory/healthz HTTP ${gateway_code:-000}"
   log "Upstream: ${UPSTREAM_URL}"
   if resolve_upstream; then
     model_code="$(http_code "http://127.0.0.1:${MODEL_PORT}/health")"
@@ -201,20 +201,20 @@ status_stack() {
   fi
   if [[ -f "$GATEWAY_PIDFILE" ]]; then
     pid="$(cat "$GATEWAY_PIDFILE" 2>/dev/null || true)"
-    pid_alive "$pid" && log "Gateway pid: $pid" || log "Gateway pid file is stale."
+    pid_alive "$pid" && log "SenSen pid: $pid" || log "SenSen pid file is stale."
   fi
   if [[ -f "$LLAMA_PIDFILE" ]]; then
     pid="$(cat "$LLAMA_PIDFILE" 2>/dev/null || true)"
     pid_alive "$pid" && log "Model pid: $pid" || log "Model pid file is stale."
   fi
   log "Config: $CONFIG_FILE"
-  log "Gateway log: $GATEWAY_LOG"
+  log "SenSen log: $GATEWAY_LOG"
 }
 
 run_start() {
   resolve_upstream || {
-    log "ERROR: stack launcher only supports MEMORY_UPSTREAM=http://127.0.0.1:<port> (got ${UPSTREAM_URL})."
-    log "       Use run_gateway.sh with a hand-started upstream for other addresses."
+    log "ERROR: stack launcher only supports SENSEN_UPSTREAM=http://127.0.0.1:<port> (got ${UPSTREAM_URL})."
+    log "       Use run_sensen.sh with a hand-started upstream for other addresses."
     exit 1
   }
 
@@ -223,12 +223,12 @@ run_start() {
   if [[ "$gateway_code" == "200" || "$gateway_code" == "503" ]]; then
     gateway_up=1
   elif [[ -n "$gateway_code" && "$gateway_code" != "000" ]]; then
-    log "ERROR: port ${GATEWAY_PORT} is occupied by a non-gateway service (HTTP ${gateway_code} on /memory/healthz). Stop it first."
+    log "ERROR: port ${GATEWAY_PORT} is occupied by a non-SenSen service (HTTP ${gateway_code} on /memory/healthz). Stop it first."
     exit 1
   else
     health_code="$(http_code "http://127.0.0.1:${GATEWAY_PORT}/health")"
     if [[ -n "$health_code" && "$health_code" != "000" ]]; then
-      log "ERROR: port ${GATEWAY_PORT} is occupied by a service that is not the memory gateway (HTTP ${health_code} on /health)."
+      log "ERROR: port ${GATEWAY_PORT} is occupied by a service that is not SenSen (HTTP ${health_code} on /health)."
       log "       If a direct model is running there, stop it first: kill \$(cat ${LLAMA_PIDFILE})"
       exit 1
     fi
@@ -258,11 +258,11 @@ run_start() {
   fi
 
   if [[ "$gateway_up" != "1" ]]; then
-    log "Starting memory gateway on 0.0.0.0:${GATEWAY_PORT} with upstream ${UPSTREAM_URL}..."
+    log "Starting SenSen on 0.0.0.0:${GATEWAY_PORT} with upstream ${UPSTREAM_URL}..."
     mkdir -p "$STATE_DIR"
     (
       cd "$PROJECT_DIR"
-      setsid nohup env MEMORY_CONFIG="$CONFIG_FILE" "$PROJECT_DIR/run_gateway.sh" >>"$GATEWAY_LOG" 2>&1 &
+      setsid nohup env SENSEN_CONFIG="$CONFIG_FILE" "$PROJECT_DIR/run_sensen.sh" >>"$GATEWAY_LOG" 2>&1 &
       echo $! >"$GATEWAY_PIDFILE"
     )
   fi
@@ -273,23 +273,23 @@ run_start() {
     code="$(http_code "http://127.0.0.1:${GATEWAY_PORT}/memory/healthz")"
     if [[ "$code" == "200" ]]; then
       log "Stack ready."
-      log "Gateway: http://0.0.0.0:${GATEWAY_PORT}/v1"
+      log "SenSen: http://0.0.0.0:${GATEWAY_PORT}/v1"
       log "Upstream: ${UPSTREAM_URL}"
       log "Config: $CONFIG_FILE"
-      log "Gateway log: $GATEWAY_LOG"
+      log "SenSen log: $GATEWAY_LOG"
       return 0
     fi
     if [[ "$gateway_up" != "1" && -f "$GATEWAY_PIDFILE" ]]; then
       pid="$(cat "$GATEWAY_PIDFILE" 2>/dev/null || true)"
       if ! pid_alive "$pid"; then
-        log "ERROR: gateway process exited during startup. Log tail:"
+        log "ERROR: SenSen process exited during startup. Log tail:"
         tail -n 20 "$GATEWAY_LOG" 2>/dev/null || true
         return 1
       fi
     fi
     sleep 0.2
   done
-  log "ERROR: gateway did not become healthy within 180 seconds (includes any first Rust release build). Log tail:"
+  log "ERROR: SenSen did not become healthy within 180 seconds (includes any first Rust release build). Log tail:"
   tail -n 20 "$GATEWAY_LOG" 2>/dev/null || true
   return 1
 }

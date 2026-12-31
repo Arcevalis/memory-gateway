@@ -1,20 +1,20 @@
 //! Port of the Python extractor unit tests plus prompt, key, window, parse,
 //! response-content, and serialization edge coverage.
 
-use memory_gateway::config::Config;
-use memory_gateway::extractor::{
+use sensen::config::Config;
+use sensen::extractor::{
     ConversationEntry, EXTRACTION_MARKER, EXTRACTION_SYSTEM_PROMPT, ExtractionCounts,
     ExtractionUpdate, apply_extraction_update, build_extraction_user_prompt,
     build_visible_conversation, normalize_memory_key, parse_extraction_update, response_content,
 };
-use memory_gateway::store::{Fact, MemoryStore};
+use sensen::store::{Fact, MemoryStore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 fn temp_store() -> (TempDir, MemoryStore) {
     let dir = tempfile::tempdir().expect("create temp dir");
-    let store = MemoryStore::open(dir.path().join("memory.sqlite3")).expect("open temp store");
+    let store = MemoryStore::open(dir.path().join("sensen.sqlite3")).expect("open temp store");
     (dir, store)
 }
 
@@ -39,7 +39,11 @@ fn fact(id: i64, key: Option<&str>, content: &str) -> Fact {
 }
 
 fn update(remember: Vec<Value>, forget: Vec<Value>) -> ExtractionUpdate {
-    ExtractionUpdate { remember, forget }
+    ExtractionUpdate {
+        remember,
+        forget,
+        summary: None,
+    }
 }
 
 fn entry(role: &str, content: &str) -> ConversationEntry {
@@ -217,31 +221,31 @@ fn normalize_memory_key_matches_python_rules() {
 
 #[test]
 fn extraction_system_prompt_is_exact() {
-    assert_eq!(EXTRACTION_MARKER, "MEMORY_GATEWAY_EXTRACTOR_V1");
-    assert!(EXTRACTION_SYSTEM_PROMPT.starts_with("[MEMORY_GATEWAY_EXTRACTOR_V1]\n"));
+    assert_eq!(EXTRACTION_MARKER, "SENSEN_EXTRACTOR_V1");
+    assert!(EXTRACTION_SYSTEM_PROMPT.starts_with("[SENSEN_EXTRACTOR_V1]\n"));
     assert!(EXTRACTION_SYSTEM_PROMPT.ends_with(
-        "- If nothing is worth remembering or forgetting, return {\"remember\":[],\"forget\":[]}.\n"
+        "- If nothing is worth remembering or forgetting, return empty remember/forget arrays and omit or leave summary empty.\n"
     ));
     // Character count and digest are pinned to the current prompt.
-    assert_eq!(EXTRACTION_SYSTEM_PROMPT.chars().count(), 2160);
-    assert_eq!(EXTRACTION_SYSTEM_PROMPT.lines().count(), 18);
+    assert_eq!(EXTRACTION_SYSTEM_PROMPT.chars().count(), 3099);
+    assert_eq!(EXTRACTION_SYSTEM_PROMPT.lines().count(), 19);
     assert_eq!(
         sha256_hex(EXTRACTION_SYSTEM_PROMPT.as_bytes()),
-        "ce72616daaf87d35e4b51a224adb67aebea680529f1ab4f87992d50a59988917"
+        "0a97b738680ad37c7eb3fdd8061e036cd62d4a7d23e63e141cc2371fabde848d"
     );
     assert!(EXTRACTION_SYSTEM_PROMPT.contains(
-        "Return ONLY one JSON object, with no markdown fences and no prose, in this exact shape:\n{\"remember\":[{\"key\":\"short_snake_case_key\",\"content\":\"self-contained fact in third person\"}],\"forget\":[\"existing_key\"]}\n"
+        "Return ONLY one JSON object, with no markdown fences and no prose, in this exact shape:\n{\"remember\":[{\"key\":\"short_snake_case_key\",\"content\":\"self-contained fact in third person\"}],\"forget\":[\"existing_key\"],\"summary\":\"concise current-thread state, or empty to leave unchanged\"}\n"
     ));
     // F-string braces were unescaped: single braces only.
     assert!(!EXTRACTION_SYSTEM_PROMPT.contains("{{"));
     assert!(!EXTRACTION_SYSTEM_PROMPT.contains("}}"));
-    // All eleven rules bullets are present.
+    // All twelve rules bullets are present.
     assert_eq!(
         EXTRACTION_SYSTEM_PROMPT
             .lines()
             .filter(|line| line.starts_with("- "))
             .count(),
-        11
+        12
     );
     assert!(
         EXTRACTION_SYSTEM_PROMPT
@@ -252,6 +256,9 @@ fn extraction_system_prompt_is_exact() {
     ));
     assert!(EXTRACTION_SYSTEM_PROMPT.contains(
         "never merge conflicting preferences into one unconditional statement; when uncertain, save nothing."
+    ));
+    assert!(EXTRACTION_SYSTEM_PROMPT.contains(
+        "A change, correction, or replacement (\"now\", \"actually\", \"instead of\", or a new value) is not a forget request: emit one `remember` entry for the current value and do not list that key in `forget`."
     ));
 }
 

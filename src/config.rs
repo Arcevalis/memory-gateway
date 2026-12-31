@@ -1,19 +1,19 @@
-//! Configuration loading for the memory gateway.
+//! Configuration loading for SenSen.
 //!
 //! Values are read from the process environment first, then from an env file at
-//! `MEMORY_CONFIG` (or `~/.config/memory-gateway/gateway.env`), and finally from
+//! `SENSEN_CONFIG` (or `~/.config/sensen/sensen.env`), and finally from
 //! the defaults in [`Config::default`]. This is a behavior-preserving port of
-//! the Python `memory_gateway.config` module.
+//! the original Python implementation.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Default config file: `~/.config/memory-gateway/gateway.env`.
+/// Default config file: `~/.config/sensen/sensen.env`.
 pub fn default_config_file() -> PathBuf {
     default_config_file_for(None)
 }
 
-/// Default SQLite database path: `~/.local/share/memory-gateway/memory.sqlite3`.
+/// Default SQLite database path: `~/.local/share/sensen/sensen.sqlite3`.
 pub fn default_db_path() -> PathBuf {
     default_db_path_for(None)
 }
@@ -70,7 +70,7 @@ pub fn parse_env_file(path: &Path) -> BTreeMap<String, String> {
 /// Gateway configuration.
 ///
 /// Values are read from the process environment first, then from the optional
-/// env file at `MEMORY_CONFIG` or `~/.config/memory-gateway/gateway.env`.
+/// env file at `SENSEN_CONFIG` or `~/.config/sensen/sensen.env`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub bind: String,
@@ -93,6 +93,11 @@ pub struct Config {
     pub inject_exchanges: bool,
     pub silent_memory: bool,
     pub question_guard: bool,
+    pub consolidate: bool,
+    pub consolidate_facts: usize,
+    pub session_summary: bool,
+    pub session_chars: usize,
+    pub recall_turns: usize,
     pub extract_model: String,
     pub extract_max_tokens: usize,
     pub extract_context_messages: usize,
@@ -130,10 +135,15 @@ impl Default for Config {
             inject_exchanges: false,
             silent_memory: true,
             question_guard: true,
+            consolidate: true,
+            consolidate_facts: 12,
+            session_summary: true,
+            session_chars: 1000,
+            recall_turns: 2,
             extract_model: String::new(),
-            extract_max_tokens: 512,
-            extract_context_messages: 4,
-            extract_context_chars: 6000,
+            extract_max_tokens: 1024,
+            extract_context_messages: 8,
+            extract_context_chars: 8000,
             extract_existing_fact_limit: 30,
             extract_existing_fact_chars: 500,
             extract_max_items: 6,
@@ -171,7 +181,7 @@ impl Config {
     /// as it would be in the process environment; otherwise the ambient home
     /// directory is used.
     ///
-    /// When `config_path` is `None`, a trimmed, non-empty `MEMORY_CONFIG` from
+    /// When `config_path` is `None`, a trimmed, non-empty `SENSEN_CONFIG` from
     /// `env` selects the file; otherwise the default config file is used.
     pub fn load_with(env: &BTreeMap<String, String>, config_path: Option<&Path>) -> Self {
         let home_override = env
@@ -184,7 +194,7 @@ impl Config {
             Some(path) => expand_tilde_path(path, home),
             None => {
                 let env_path = env
-                    .get("MEMORY_CONFIG")
+                    .get("SENSEN_CONFIG")
                     .map(|value| trim_python(value))
                     .unwrap_or("");
                 if env_path.is_empty() {
@@ -200,69 +210,76 @@ impl Config {
             file: &file_values,
         };
 
-        let bind = values.get("MEMORY_BIND").unwrap_or("0.0.0.0").to_owned();
-        let port = as_int(values.get("MEMORY_PORT"), 1234);
+        let bind = values.get("SENSEN_BIND").unwrap_or("0.0.0.0").to_owned();
+        let port = as_int(values.get("SENSEN_PORT"), 1234);
         let upstream = values
-            .get("MEMORY_UPSTREAM")
+            .get("SENSEN_UPSTREAM")
             .unwrap_or("http://127.0.0.1:8181")
             .trim_end_matches('/')
             .to_owned();
-        let db_path = match values.get("MEMORY_DB") {
+        let db_path = match values.get("SENSEN_DB") {
             Some(raw) => expand_tilde_inner(raw, home),
             None => default_db_path_for(home),
         };
-        let token = values.get("MEMORY_GATEWAY_TOKEN").unwrap_or("").to_owned();
-        let allow_no_auth = as_bool(values.get("MEMORY_ALLOW_NO_AUTH"), false);
-        let memory_char_budget = clamp_usize(as_int(values.get("MEMORY_CHAR_BUDGET"), 3000), 100);
+        let token = values.get("SENSEN_TOKEN").unwrap_or("").to_owned();
+        let allow_no_auth = as_bool(values.get("SENSEN_ALLOW_NO_AUTH"), false);
+        let memory_char_budget = clamp_usize(as_int(values.get("SENSEN_CHAR_BUDGET"), 3000), 100);
         let max_body_bytes = clamp_usize(
-            as_int(values.get("MEMORY_MAX_BODY_BYTES"), 256 * 1024 * 1024),
+            as_int(values.get("SENSEN_MAX_BODY_BYTES"), 256 * 1024 * 1024),
             1024,
         );
         let large_body_bytes = clamp_usize(
-            as_int(values.get("MEMORY_LARGE_BODY_BYTES"), 8 * 1024 * 1024),
+            as_int(values.get("SENSEN_LARGE_BODY_BYTES"), 8 * 1024 * 1024),
             1024,
         );
-        let top_facts = clamp_usize(as_int(values.get("MEMORY_TOP_FACTS"), 8), 1);
-        let top_exchanges = clamp_usize(as_int(values.get("MEMORY_TOP_EXCHANGES"), 8), 1);
-        let recent_auto_facts = clamp_usize(as_int(values.get("MEMORY_RECENT_AUTO_FACTS"), 12), 0);
-        let reserve_tokens = as_int(values.get("MEMORY_RESERVE_TOKENS"), 1024).max(0);
-        let n_ctx_fallback = as_int(values.get("MEMORY_N_CTX_FALLBACK"), 32768).max(1024);
+        let top_facts = clamp_usize(as_int(values.get("SENSEN_TOP_FACTS"), 8), 1);
+        let top_exchanges = clamp_usize(as_int(values.get("SENSEN_TOP_EXCHANGES"), 8), 1);
+        let recent_auto_facts = clamp_usize(as_int(values.get("SENSEN_RECENT_AUTO_FACTS"), 12), 0);
+        let reserve_tokens = as_int(values.get("SENSEN_RESERVE_TOKENS"), 1024).max(0);
+        let n_ctx_fallback = as_int(values.get("SENSEN_N_CTX_FALLBACK"), 32768).max(1024);
         let props_refresh_seconds =
-            clamp_u64(as_int(values.get("MEMORY_PROPS_REFRESH_SECONDS"), 60), 5);
+            clamp_u64(as_int(values.get("SENSEN_PROPS_REFRESH_SECONDS"), 60), 5);
         let max_archive_chars = clamp_usize(
-            as_int(values.get("MEMORY_MAX_ARCHIVE_CHARS"), 200_000),
+            as_int(values.get("SENSEN_MAX_ARCHIVE_CHARS"), 200_000),
             1024,
         );
-        let auto_extract = as_bool(values.get("MEMORY_AUTO_EXTRACT"), true);
-        let inject_exchanges = as_bool(values.get("MEMORY_INJECT_EXCHANGES"), false);
-        let silent_memory = as_bool(values.get("MEMORY_SILENT"), true);
-        let question_guard = as_bool(values.get("MEMORY_QUESTION_GUARD"), true);
-        let extract_model = values.get("MEMORY_EXTRACT_MODEL").unwrap_or("").to_owned();
+        let auto_extract = as_bool(values.get("SENSEN_AUTO_EXTRACT"), true);
+        let inject_exchanges = as_bool(values.get("SENSEN_INJECT_EXCHANGES"), false);
+        let silent_memory = as_bool(values.get("SENSEN_SILENT"), true);
+        let question_guard = as_bool(values.get("SENSEN_QUESTION_GUARD"), true);
+        let consolidate = as_bool(values.get("SENSEN_CONSOLIDATE"), true);
+        let consolidate_facts =
+            clamp_usize(as_int(values.get("SENSEN_CONSOLIDATE_FACTS"), 12), 1).min(64);
+        let session_summary = as_bool(values.get("SENSEN_SESSION_SUMMARY"), true);
+        let session_chars =
+            clamp_usize(as_int(values.get("SENSEN_SESSION_CHARS"), 1000), 100).min(2000);
+        let recall_turns = clamp_usize(as_int(values.get("SENSEN_RECALL_TURNS"), 2), 0).min(8);
+        let extract_model = values.get("SENSEN_EXTRACT_MODEL").unwrap_or("").to_owned();
         let extract_max_tokens =
-            clamp_usize(as_int(values.get("MEMORY_EXTRACT_MAX_TOKENS"), 512), 32);
+            clamp_usize(as_int(values.get("SENSEN_EXTRACT_MAX_TOKENS"), 1024), 32);
         let extract_context_messages =
-            clamp_usize(as_int(values.get("MEMORY_EXTRACT_CONTEXT_MESSAGES"), 4), 1);
+            clamp_usize(as_int(values.get("SENSEN_EXTRACT_CONTEXT_MESSAGES"), 8), 1);
         let extract_context_chars = clamp_usize(
-            as_int(values.get("MEMORY_EXTRACT_CONTEXT_CHARS"), 6000),
+            as_int(values.get("SENSEN_EXTRACT_CONTEXT_CHARS"), 8000),
             200,
         );
         let extract_existing_fact_limit =
-            clamp_usize(as_int(values.get("MEMORY_EXTRACT_EXISTING_FACTS"), 30), 1);
+            clamp_usize(as_int(values.get("SENSEN_EXTRACT_EXISTING_FACTS"), 30), 1);
         let extract_existing_fact_chars =
-            clamp_usize(as_int(values.get("MEMORY_EXTRACT_EXISTING_CHARS"), 500), 60);
-        let extract_max_items = clamp_usize(as_int(values.get("MEMORY_EXTRACT_MAX_ITEMS"), 6), 1);
+            clamp_usize(as_int(values.get("SENSEN_EXTRACT_EXISTING_CHARS"), 500), 60);
+        let extract_max_items = clamp_usize(as_int(values.get("SENSEN_EXTRACT_MAX_ITEMS"), 6), 1);
         let extract_fact_max_chars =
-            clamp_usize(as_int(values.get("MEMORY_EXTRACT_FACT_CHARS"), 500), 40);
+            clamp_usize(as_int(values.get("SENSEN_EXTRACT_FACT_CHARS"), 500), 40);
         let extract_timeout_seconds = clamp_seconds(
-            as_int(values.get("MEMORY_EXTRACT_TIMEOUT_MS"), 120_000),
+            as_int(values.get("SENSEN_EXTRACT_TIMEOUT_MS"), 120_000),
             1.0,
         );
         let extract_wait_seconds =
-            clamp_seconds(as_int(values.get("MEMORY_EXTRACT_WAIT_MS"), 20_000), 0.0);
+            clamp_seconds(as_int(values.get("SENSEN_EXTRACT_WAIT_MS"), 20_000), 0.0);
         let upstream_probe_timeout =
-            clamp_seconds(as_int(values.get("MEMORY_PROBE_TIMEOUT_MS"), 5000), 1.0);
+            clamp_seconds(as_int(values.get("SENSEN_PROBE_TIMEOUT_MS"), 5000), 1.0);
         let stream_connect_timeout =
-            clamp_seconds(as_int(values.get("MEMORY_CONNECT_TIMEOUT_MS"), 10_000), 1.0);
+            clamp_seconds(as_int(values.get("SENSEN_CONNECT_TIMEOUT_MS"), 10_000), 1.0);
 
         Self {
             bind,
@@ -285,6 +302,11 @@ impl Config {
             inject_exchanges,
             silent_memory,
             question_guard,
+            consolidate,
+            consolidate_facts,
+            session_summary,
+            session_chars,
+            recall_turns,
             extract_model,
             extract_max_tokens,
             extract_context_messages,
@@ -303,7 +325,7 @@ impl Config {
     /// Validate authentication settings, matching `create_app` in `app.py`.
     pub fn validate_auth(&self) -> Result<(), String> {
         if !self.allow_no_auth && self.token.is_empty() {
-            Err("MEMORY_GATEWAY_TOKEN is required unless MEMORY_ALLOW_NO_AUTH=1 is set".to_owned())
+            Err("SENSEN_TOKEN is required unless SENSEN_ALLOW_NO_AUTH=1 is set".to_owned())
         } else {
             Ok(())
         }
@@ -328,11 +350,8 @@ impl Lookup<'_> {
 
 fn default_config_file_for(home_override: Option<&Path>) -> PathBuf {
     match home_override {
-        Some(home) => home
-            .join(".config")
-            .join("memory-gateway")
-            .join("gateway.env"),
-        None => expand_tilde_inner("~/.config/memory-gateway/gateway.env", None),
+        Some(home) => home.join(".config").join("sensen").join("sensen.env"),
+        None => expand_tilde_inner("~/.config/sensen/sensen.env", None),
     }
 }
 
@@ -341,9 +360,9 @@ fn default_db_path_for(home_override: Option<&Path>) -> PathBuf {
         Some(home) => home
             .join(".local")
             .join("share")
-            .join("memory-gateway")
-            .join("memory.sqlite3"),
-        None => expand_tilde_inner("~/.local/share/memory-gateway/memory.sqlite3", None),
+            .join("sensen")
+            .join("sensen.sqlite3"),
+        None => expand_tilde_inner("~/.local/share/sensen/sensen.sqlite3", None),
     }
 }
 

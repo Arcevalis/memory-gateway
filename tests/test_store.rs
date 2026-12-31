@@ -7,16 +7,17 @@
 use std::collections::HashSet;
 use std::fs;
 
-use memory_gateway::store::{
-    Exchange, ExportData, Fact, ImportResult, MemoryStore, SCHEMA_SQL, SCHEMA_VERSION, Stats,
-    StoreError, pair_hash,
-};
 use rusqlite::Connection;
+use sensen::store::{
+    ConsolidationPlan, Exchange, ExportData, Fact, ImportResult, MemoryStore, MergeFactPlan,
+    NewEvidence, NewFactPlan, SCHEMA_SQL, SCHEMA_VERSION, Stats, StoreError, UpdateFactPlan,
+    pair_hash,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
 fn open_store(dir: &TempDir) -> MemoryStore {
-    MemoryStore::open(dir.path().join("memory.sqlite3")).expect("open memory store")
+    MemoryStore::open(dir.path().join("sensen.sqlite3")).expect("open memory store")
 }
 
 fn ids(facts: &[Fact]) -> Vec<i64> {
@@ -209,7 +210,7 @@ fn exchange_pair_hash_is_stable() {
 #[test]
 fn export_import_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = MemoryStore::open(dir.path().join("memory.sqlite3")).expect("open store");
+    let store = MemoryStore::open(dir.path().join("sensen.sqlite3")).expect("open store");
     store
         .upsert_fact(
             "User prefers Celsius.",
@@ -305,7 +306,7 @@ fn schema_version_and_health() {
     let store = open_store(&dir);
     assert!(store.health().expect("health"));
     assert_eq!(store.stats().expect("stats").schema_version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
     let conn = Connection::open(store.path()).expect("open raw connection");
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -314,7 +315,9 @@ fn schema_version_and_health() {
     let mut stmt = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table' \
-             AND name IN ('facts', 'exchanges', 'facts_fts', 'exchanges_fts') ORDER BY name",
+             AND name IN ('facts', 'exchanges', 'facts_fts', 'exchanges_fts', \
+                          'memory_evidence', 'fact_evidence', 'fact_history', \
+                          'conversations') ORDER BY name",
         )
         .expect("prepare schema query");
     let tables: Vec<String> = stmt
@@ -324,7 +327,16 @@ fn schema_version_and_health() {
         .expect("collect schema");
     assert_eq!(
         tables,
-        vec!["exchanges", "exchanges_fts", "facts", "facts_fts"]
+        vec![
+            "conversations",
+            "exchanges",
+            "exchanges_fts",
+            "fact_evidence",
+            "fact_history",
+            "facts",
+            "facts_fts",
+            "memory_evidence",
+        ]
     );
 }
 
@@ -497,7 +509,7 @@ fn owner_only_permissions() {
     let dir = tempfile::tempdir().expect("tempdir");
     let parent = dir.path().join("memory");
     assert!(!parent.exists());
-    let db_path = parent.join("memory.sqlite3");
+    let db_path = parent.join("sensen.sqlite3");
     let store = MemoryStore::open(&db_path).expect("open store");
     assert_eq!(
         fs::metadata(&parent)
@@ -523,7 +535,7 @@ fn owner_only_permissions() {
     let existing = dir.path().join("preexisting");
     fs::create_dir(&existing).expect("create preexisting dir");
     fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).expect("chmod dir");
-    let nested = existing.join("memory.sqlite3");
+    let nested = existing.join("sensen.sqlite3");
     let _store = MemoryStore::open(&nested).expect("open in preexisting dir");
     assert_eq!(
         fs::metadata(&existing)
@@ -596,11 +608,14 @@ fn json_field_order_and_shape_match_python() {
             facts: 2,
             pinned_facts: 1,
             exchanges: 3,
+            conversations: 4,
+            evidence_pending: 5,
+            evidence_failed: 6,
             db_bytes: 4096,
-            schema_version: 2,
+            schema_version: 3,
         })
         .expect("serialize stats"),
-        r#"{"facts":2,"pinned_facts":1,"exchanges":3,"db_bytes":4096,"schema_version":2}"#
+        r#"{"facts":2,"pinned_facts":1,"exchanges":3,"conversations":4,"evidence_pending":5,"evidence_failed":6,"db_bytes":4096,"schema_version":3}"#
     );
     assert_eq!(
         serde_json::to_string(&ImportResult {
@@ -670,23 +685,23 @@ fn schema_version_newer_than_supported_is_rejected() {
             [],
         )
         .expect("insert future fact");
-        conn.pragma_update(None, "user_version", 3)
+        conn.pragma_update(None, "user_version", 4)
             .expect("set newer version");
     }
 
     let error = MemoryStore::open(&path).expect_err("newer schema must be rejected");
-    assert!(matches!(error, StoreError::SchemaVersion(3)));
+    assert!(matches!(error, StoreError::SchemaVersion(4)));
     assert_eq!(
         error.to_string(),
-        "memory database schema version 3 is newer than supported 2"
+        "memory database schema version 4 is newer than supported 3"
     );
 
-    // The rejected database keeps version 3 and its data.
+    // The rejected database keeps version 4 and its data.
     let conn = Connection::open(&path).expect("reopen raw db");
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM facts", [], |row| row.get(0))
         .expect("count facts");
@@ -1150,7 +1165,7 @@ fn import_matches_python_quirks_and_partial_semantics() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_async_writes_are_serialized() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = MemoryStore::open(dir.path().join("memory.sqlite3")).expect("open store");
+    let store = MemoryStore::open(dir.path().join("sensen.sqlite3")).expect("open store");
     let mut handles = Vec::new();
     for index in 0..24 {
         let store = store.clone();
@@ -1184,7 +1199,7 @@ async fn concurrent_async_writes_are_serialized() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn async_wrappers_delegate_to_sync_methods() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = MemoryStore::open(dir.path().join("memory.sqlite3")).expect("open store");
+    let store = MemoryStore::open(dir.path().join("sensen.sqlite3")).expect("open store");
     assert!(store.health_async().await.expect("health_async"));
 
     let fact = store
@@ -1344,5 +1359,383 @@ async fn async_wrappers_delegate_to_sync_methods() {
             .delete_exchange_async(exchange_id)
             .await
             .expect("delete missing exchange")
+    );
+}
+
+#[test]
+fn evidence_consolidation_history_and_conversations_round_trip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir);
+    let evidence_ids = store
+        .add_evidence_batch(&[
+            NewEvidence {
+                exchange_id: Some(7),
+                model: Some("model-a".to_string()),
+                key_hint: Some("drink".to_string()),
+                content: "User likes tea.".to_string(),
+                observed_at: 100,
+            },
+            NewEvidence {
+                exchange_id: Some(7),
+                model: Some("model-a".to_string()),
+                key_hint: Some("drink".to_string()),
+                content: "User likes coffee.".to_string(),
+                observed_at: 200,
+            },
+            NewEvidence {
+                exchange_id: None,
+                model: None,
+                key_hint: None,
+                content: "   ".to_string(),
+                observed_at: 50,
+            },
+        ])
+        .expect("queue evidence");
+    assert_eq!(evidence_ids.len(), 2);
+    assert_eq!(store.pending_evidence(10).expect("pending").len(), 2);
+
+    let created = store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence_ids[0],
+            observed_at: 100,
+            creates: vec![NewFactPlan {
+                key: Some("drink".to_string()),
+                content: "User likes tea.".to_string(),
+            }],
+            ..ConsolidationPlan::default()
+        })
+        .expect("create fact");
+    assert_eq!(created.added, 1);
+    let fact = store
+        .get_fact_by_key("drink")
+        .expect("get fact")
+        .expect("fact exists");
+    assert_eq!(fact.content, "User likes tea.");
+    assert_eq!((fact.created_at, fact.updated_at), (100, 100));
+
+    let updated = store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence_ids[1],
+            observed_at: 200,
+            updates: vec![UpdateFactPlan {
+                fact_id: fact.id,
+                content: "User likes coffee.".to_string(),
+                operation: "update".to_string(),
+            }],
+            ..ConsolidationPlan::default()
+        })
+        .expect("update fact");
+    assert_eq!(updated.updated, 1);
+    let fact = store.get_fact(fact.id).expect("get fact").expect("fact");
+    assert_eq!(fact.content, "User likes coffee.");
+    assert_eq!(fact.updated_at, 200);
+    let history = store.history_for_fact(fact.id).expect("history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].previous_content.as_deref(),
+        Some("User likes tea.")
+    );
+    assert_eq!(history[0].new_content, "User likes coffee.");
+    assert_eq!(history[0].operation, "update");
+    assert_eq!(history[0].evidence_id, Some(evidence_ids[1]));
+    let evidence = store.evidence_for_fact(fact.id).expect("fact evidence");
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0].role, "support");
+    assert_eq!(evidence[1].role, "update");
+    assert_eq!(store.evidence_count(fact.id).expect("count"), 2);
+    let stats = store.stats().expect("stats");
+    assert_eq!(stats.evidence_pending, 0);
+    assert_eq!(stats.evidence_failed, 0);
+
+    let (inserted, exchange_id) = store
+        .add_exchange(
+            "Question about tea?",
+            "Tea is warm.",
+            Some("chat-1"),
+            Some(10),
+        )
+        .expect("add exchange");
+    assert!(inserted);
+    assert!(exchange_id.is_some());
+    assert_eq!(
+        store
+            .conversation_key_for_pair("Question about tea?", "Tea is warm.")
+            .expect("lookup key"),
+        Some("chat-1".to_string())
+    );
+
+    assert!(
+        !store
+            .upsert_conversation_summary("chat-1", "   ")
+            .expect("empty summary")
+    );
+    assert!(
+        store
+            .upsert_conversation_summary("chat-1", "User is choosing a drink.")
+            .expect("upsert summary")
+    );
+    assert!(
+        !store
+            .upsert_conversation_summary("chat-1", "User is choosing a drink.")
+            .expect("unchanged summary")
+    );
+    assert!(
+        store
+            .upsert_conversation_summary("chat-1", "User chose coffee.")
+            .expect("update summary")
+    );
+    let conversation = store
+        .get_conversation_by_key("chat-1")
+        .expect("get conversation")
+        .expect("conversation exists");
+    assert_eq!(conversation.summary, "User chose coffee.");
+    let conversations = store.list_conversations(10, 0).expect("list conversations");
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].id, conversation.id);
+    assert!(
+        store
+            .delete_conversation(conversation.id)
+            .expect("delete conversation")
+    );
+    assert!(
+        store
+            .get_conversation_by_key("chat-1")
+            .expect("get deleted conversation")
+            .is_none()
+    );
+    assert_eq!(store.stats().expect("stats").conversations, 0);
+
+    // Re-archiving an unkeyed pair fills its key without changing its identity.
+    let (inserted, unkeyed_id) = store
+        .add_exchange("Question?", "Answer.", None, Some(20))
+        .expect("add unkeyed exchange");
+    assert!(inserted);
+    assert_eq!(
+        store
+            .conversation_key_for_pair("Question?", "Answer.")
+            .expect("unkeyed lookup"),
+        None
+    );
+    let (inserted_again, same_id) = store
+        .add_exchange("Question?", "Answer.", Some("filled-key"), Some(20))
+        .expect("fill key on dedupe");
+    assert!(!inserted_again);
+    assert_eq!(same_id, unkeyed_id);
+    assert_eq!(
+        store
+            .conversation_key_for_pair("Question?", "Answer.")
+            .expect("filled lookup"),
+        Some("filled-key".to_string())
+    );
+
+    // Deleting a fact removes its history and the evidence rows that only
+    // supported it.
+    assert!(store.delete_fact(fact.id).expect("delete fact"));
+    assert!(store.get_fact(fact.id).expect("get deleted fact").is_none());
+    assert!(
+        store
+            .history_for_fact(fact.id)
+            .expect("deleted history")
+            .is_empty()
+    );
+    assert!(
+        store
+            .evidence_for_fact(fact.id)
+            .expect("deleted evidence")
+            .is_empty()
+    );
+    assert!(
+        store
+            .evidence_by_id(evidence_ids[0])
+            .expect("orphan evidence")
+            .is_none()
+    );
+    assert!(
+        store
+            .evidence_by_id(evidence_ids[1])
+            .expect("orphan evidence")
+            .is_none()
+    );
+}
+
+#[test]
+fn failed_evidence_is_retried_then_requeued() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir);
+    let ids = store
+        .add_evidence_batch(&[NewEvidence {
+            exchange_id: Some(1),
+            model: Some("model-a".to_string()),
+            key_hint: None,
+            content: "User likes tea.".to_string(),
+            observed_at: 100,
+        }])
+        .expect("queue evidence");
+    let id = ids[0];
+    assert_eq!(
+        store
+            .fail_evidence_attempt(id, "first", 3)
+            .expect("attempt 1"),
+        "pending"
+    );
+    assert_eq!(
+        store
+            .fail_evidence_attempt(id, "second", 3)
+            .expect("attempt 2"),
+        "pending"
+    );
+    assert_eq!(
+        store
+            .fail_evidence_attempt(id, "third", 3)
+            .expect("attempt 3"),
+        "failed"
+    );
+    assert!(store.pending_evidence(10).expect("pending").is_empty());
+    assert_eq!(store.stats().expect("stats").evidence_failed, 1);
+    assert_eq!(store.requeue_failed_evidence().expect("requeue"), 1);
+    assert_eq!(store.requeue_failed_evidence().expect("requeue again"), 0);
+    let pending = store.pending_evidence(10).expect("pending after requeue");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].status, "pending");
+    assert_eq!(pending[0].attempts, 0);
+    assert!(pending[0].last_error.is_none());
+}
+
+#[test]
+fn consolidation_merges_duplicates_and_respects_temporal_and_pinned_guards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir);
+    let evidence = store
+        .add_evidence_batch(&[
+            NewEvidence {
+                exchange_id: Some(1),
+                model: Some("model-a".to_string()),
+                key_hint: None,
+                content: "User drinks tea.".to_string(),
+                observed_at: 100,
+            },
+            NewEvidence {
+                exchange_id: Some(2),
+                model: Some("model-a".to_string()),
+                key_hint: None,
+                content: "Duplicate tea evidence.".to_string(),
+                observed_at: 200,
+            },
+            NewEvidence {
+                exchange_id: Some(3),
+                model: Some("model-a".to_string()),
+                key_hint: None,
+                content: "Older contradiction.".to_string(),
+                observed_at: 150,
+            },
+            NewEvidence {
+                exchange_id: Some(4),
+                model: Some("model-a".to_string()),
+                key_hint: None,
+                content: "Pinned remove attempt.".to_string(),
+                observed_at: 300,
+            },
+        ])
+        .expect("queue evidence");
+
+    let created = store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence[0],
+            observed_at: 100,
+            creates: vec![
+                NewFactPlan {
+                    key: Some("tea_a".to_string()),
+                    content: "User drinks tea.".to_string(),
+                },
+                NewFactPlan {
+                    key: Some("tea_b".to_string()),
+                    content: "User likes tea.".to_string(),
+                },
+            ],
+            ..ConsolidationPlan::default()
+        })
+        .expect("create candidates");
+    assert_eq!(created.added, 2);
+    let keep = store
+        .get_fact_by_key("tea_a")
+        .expect("keep lookup")
+        .expect("keep fact");
+    let duplicate = store
+        .get_fact_by_key("tea_b")
+        .expect("duplicate lookup")
+        .expect("duplicate fact");
+
+    let merged = store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence[1],
+            observed_at: 200,
+            merges: vec![MergeFactPlan {
+                keep: keep.id,
+                merge: vec![duplicate.id],
+            }],
+            ..ConsolidationPlan::default()
+        })
+        .expect("merge duplicate fact");
+    assert_eq!(merged.merged, 1);
+    assert!(
+        store
+            .get_fact(duplicate.id)
+            .expect("get removed duplicate")
+            .is_none()
+    );
+    assert_eq!(store.evidence_count(keep.id).expect("evidence count"), 2);
+    let history = store.history_for_fact(keep.id).expect("merge history");
+    assert!(
+        history.iter().any(|row| row.operation == "merge"
+            && row.previous_content.as_deref() == Some("User likes tea.")),
+        "missing merge history: {history:?}"
+    );
+
+    let stale = store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence[2],
+            observed_at: 150,
+            updates: vec![UpdateFactPlan {
+                fact_id: keep.id,
+                content: "User hates tea.".to_string(),
+                operation: "update".to_string(),
+            }],
+            ..ConsolidationPlan::default()
+        })
+        .expect("stale update");
+    assert_eq!(stale.updated, 0);
+    assert_eq!(stale.repeated, 1);
+    let unchanged = store
+        .get_fact(keep.id)
+        .expect("get keep")
+        .expect("keep exists");
+    assert_eq!(unchanged.content, "User drinks tea.");
+
+    let pinned = store
+        .upsert_fact("Pinned fact.", Some("pinned"), Some(true), Some("manual"))
+        .expect("pinned fact");
+    let other = store
+        .upsert_fact("Other fact.", Some("other"), None, Some("manual"))
+        .expect("other fact");
+    let error = store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence[3],
+            observed_at: 300,
+            merges: vec![MergeFactPlan {
+                keep: other.id,
+                merge: vec![pinned.id],
+            }],
+            ..ConsolidationPlan::default()
+        })
+        .expect_err("pinned fact must not be merged away");
+    assert!(matches!(error, StoreError::ValueError(_)));
+    assert!(store.get_fact(pinned.id).expect("get pinned").is_some());
+    assert_eq!(
+        store
+            .evidence_by_id(evidence[3])
+            .expect("rejected evidence")
+            .expect("evidence")
+            .status,
+        "pending"
     );
 }

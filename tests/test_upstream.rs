@@ -1,4 +1,4 @@
-//! Mock-upstream tests for `memory_gateway::upstream::UpstreamClient`.
+//! Mock-upstream tests for `sensen::upstream::UpstreamClient`.
 //!
 //! A small axum server on an ephemeral loopback port stands in for the real upstream.
 
@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use bytes::Bytes;
-use memory_gateway::upstream::UpstreamClient;
+use sensen::upstream::UpstreamClient;
 use serde_json::{Value, json};
 
 const UNREACHABLE_FALLBACK: &[u8] = br#"{"status":"error","error":"upstream unreachable"}"#;

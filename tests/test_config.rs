@@ -1,4 +1,4 @@
-//! Integration tests for `memory_gateway::config`.
+//! Integration tests for `sensen::config`.
 //!
 //! Most behavior is tested through the pure `Config::load_with` entry point
 //! with temporary env files. Tests never read the real production config file.
@@ -12,47 +12,50 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use memory_gateway::config::{
-    Config, default_config_file, default_db_path, expand_tilde, parse_env_file,
-};
+use sensen::config::{Config, default_config_file, default_db_path, expand_tilde, parse_env_file};
 use tempfile::tempdir;
 
-const AUTH_ERROR: &str = "MEMORY_GATEWAY_TOKEN is required unless MEMORY_ALLOW_NO_AUTH=1 is set";
+const AUTH_ERROR: &str = "SENSEN_TOKEN is required unless SENSEN_ALLOW_NO_AUTH=1 is set";
 
-const MEMORY_ENV_KEYS: [&str; 33] = [
-    "MEMORY_CONFIG",
-    "MEMORY_DB",
-    "MEMORY_BIND",
-    "MEMORY_PORT",
-    "MEMORY_UPSTREAM",
-    "MEMORY_GATEWAY_TOKEN",
-    "MEMORY_ALLOW_NO_AUTH",
-    "MEMORY_CHAR_BUDGET",
-    "MEMORY_MAX_BODY_BYTES",
-    "MEMORY_LARGE_BODY_BYTES",
-    "MEMORY_TOP_FACTS",
-    "MEMORY_TOP_EXCHANGES",
-    "MEMORY_RECENT_AUTO_FACTS",
-    "MEMORY_RESERVE_TOKENS",
-    "MEMORY_N_CTX_FALLBACK",
-    "MEMORY_PROPS_REFRESH_SECONDS",
-    "MEMORY_MAX_ARCHIVE_CHARS",
-    "MEMORY_AUTO_EXTRACT",
-    "MEMORY_INJECT_EXCHANGES",
-    "MEMORY_SILENT",
-    "MEMORY_QUESTION_GUARD",
-    "MEMORY_EXTRACT_MODEL",
-    "MEMORY_EXTRACT_MAX_TOKENS",
-    "MEMORY_EXTRACT_CONTEXT_MESSAGES",
-    "MEMORY_EXTRACT_CONTEXT_CHARS",
-    "MEMORY_EXTRACT_EXISTING_FACTS",
-    "MEMORY_EXTRACT_EXISTING_CHARS",
-    "MEMORY_EXTRACT_MAX_ITEMS",
-    "MEMORY_EXTRACT_FACT_CHARS",
-    "MEMORY_EXTRACT_TIMEOUT_MS",
-    "MEMORY_EXTRACT_WAIT_MS",
-    "MEMORY_PROBE_TIMEOUT_MS",
-    "MEMORY_CONNECT_TIMEOUT_MS",
+const SENSEN_ENV_KEYS: [&str; 38] = [
+    "SENSEN_CONFIG",
+    "SENSEN_DB",
+    "SENSEN_BIND",
+    "SENSEN_PORT",
+    "SENSEN_UPSTREAM",
+    "SENSEN_TOKEN",
+    "SENSEN_ALLOW_NO_AUTH",
+    "SENSEN_CHAR_BUDGET",
+    "SENSEN_MAX_BODY_BYTES",
+    "SENSEN_LARGE_BODY_BYTES",
+    "SENSEN_TOP_FACTS",
+    "SENSEN_TOP_EXCHANGES",
+    "SENSEN_RECENT_AUTO_FACTS",
+    "SENSEN_RESERVE_TOKENS",
+    "SENSEN_N_CTX_FALLBACK",
+    "SENSEN_PROPS_REFRESH_SECONDS",
+    "SENSEN_MAX_ARCHIVE_CHARS",
+    "SENSEN_AUTO_EXTRACT",
+    "SENSEN_INJECT_EXCHANGES",
+    "SENSEN_SILENT",
+    "SENSEN_QUESTION_GUARD",
+    "SENSEN_CONSOLIDATE",
+    "SENSEN_CONSOLIDATE_FACTS",
+    "SENSEN_SESSION_SUMMARY",
+    "SENSEN_SESSION_CHARS",
+    "SENSEN_RECALL_TURNS",
+    "SENSEN_EXTRACT_MODEL",
+    "SENSEN_EXTRACT_MAX_TOKENS",
+    "SENSEN_EXTRACT_CONTEXT_MESSAGES",
+    "SENSEN_EXTRACT_CONTEXT_CHARS",
+    "SENSEN_EXTRACT_EXISTING_FACTS",
+    "SENSEN_EXTRACT_EXISTING_CHARS",
+    "SENSEN_EXTRACT_MAX_ITEMS",
+    "SENSEN_EXTRACT_FACT_CHARS",
+    "SENSEN_EXTRACT_TIMEOUT_MS",
+    "SENSEN_EXTRACT_WAIT_MS",
+    "SENSEN_PROBE_TIMEOUT_MS",
+    "SENSEN_CONNECT_TIMEOUT_MS",
 ];
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -140,7 +143,7 @@ impl Drop for EnvGuard {
 }
 
 fn clear_memory_env(guard: &mut EnvGuard) {
-    for key in MEMORY_ENV_KEYS {
+    for key in SENSEN_ENV_KEYS {
         guard.unset(key);
     }
 }
@@ -148,38 +151,43 @@ fn clear_memory_env(guard: &mut EnvGuard) {
 fn all_settings_file_content(db_path: &Path) -> String {
     format!(
         "\
-MEMORY_BIND=127.0.0.2
-MEMORY_PORT=2101
-MEMORY_UPSTREAM=http://127.0.0.2:8101/
-MEMORY_DB={}
-MEMORY_GATEWAY_TOKEN=file-token
-MEMORY_ALLOW_NO_AUTH=true
-MEMORY_CHAR_BUDGET=3100
-MEMORY_MAX_BODY_BYTES=2097152
-MEMORY_LARGE_BODY_BYTES=1048576
-MEMORY_TOP_FACTS=3
-MEMORY_TOP_EXCHANGES=4
-MEMORY_RECENT_AUTO_FACTS=5
-MEMORY_RESERVE_TOKENS=300
-MEMORY_N_CTX_FALLBACK=8192
-MEMORY_PROPS_REFRESH_SECONDS=25
-MEMORY_MAX_ARCHIVE_CHARS=150000
-MEMORY_AUTO_EXTRACT=false
-MEMORY_INJECT_EXCHANGES=yes
-MEMORY_SILENT=0
-MEMORY_QUESTION_GUARD=0
-MEMORY_EXTRACT_MODEL=model-file
-MEMORY_EXTRACT_MAX_TOKENS=256
-MEMORY_EXTRACT_CONTEXT_MESSAGES=6
-MEMORY_EXTRACT_CONTEXT_CHARS=4500
-MEMORY_EXTRACT_EXISTING_FACTS=25
-MEMORY_EXTRACT_EXISTING_CHARS=180
-MEMORY_EXTRACT_MAX_ITEMS=4
-MEMORY_EXTRACT_FACT_CHARS=350
-MEMORY_EXTRACT_TIMEOUT_MS=30000
-MEMORY_EXTRACT_WAIT_MS=5000
-MEMORY_PROBE_TIMEOUT_MS=2000
-MEMORY_CONNECT_TIMEOUT_MS=4000
+SENSEN_BIND=127.0.0.2
+SENSEN_PORT=2101
+SENSEN_UPSTREAM=http://127.0.0.2:8101/
+SENSEN_DB={}
+SENSEN_TOKEN=file-token
+SENSEN_ALLOW_NO_AUTH=true
+SENSEN_CHAR_BUDGET=3100
+SENSEN_MAX_BODY_BYTES=2097152
+SENSEN_LARGE_BODY_BYTES=1048576
+SENSEN_TOP_FACTS=3
+SENSEN_TOP_EXCHANGES=4
+SENSEN_RECENT_AUTO_FACTS=5
+SENSEN_RESERVE_TOKENS=300
+SENSEN_N_CTX_FALLBACK=8192
+SENSEN_PROPS_REFRESH_SECONDS=25
+SENSEN_MAX_ARCHIVE_CHARS=150000
+SENSEN_AUTO_EXTRACT=false
+SENSEN_INJECT_EXCHANGES=yes
+SENSEN_SILENT=0
+SENSEN_QUESTION_GUARD=0
+SENSEN_CONSOLIDATE=0
+SENSEN_CONSOLIDATE_FACTS=7
+SENSEN_SESSION_SUMMARY=0
+SENSEN_SESSION_CHARS=800
+SENSEN_RECALL_TURNS=3
+SENSEN_EXTRACT_MODEL=model-file
+SENSEN_EXTRACT_MAX_TOKENS=256
+SENSEN_EXTRACT_CONTEXT_MESSAGES=6
+SENSEN_EXTRACT_CONTEXT_CHARS=4500
+SENSEN_EXTRACT_EXISTING_FACTS=25
+SENSEN_EXTRACT_EXISTING_CHARS=180
+SENSEN_EXTRACT_MAX_ITEMS=4
+SENSEN_EXTRACT_FACT_CHARS=350
+SENSEN_EXTRACT_TIMEOUT_MS=30000
+SENSEN_EXTRACT_WAIT_MS=5000
+SENSEN_PROBE_TIMEOUT_MS=2000
+SENSEN_CONNECT_TIMEOUT_MS=4000
 ",
         db_path.display()
     )
@@ -187,38 +195,43 @@ MEMORY_CONNECT_TIMEOUT_MS=4000
 
 fn all_settings_env_pairs(db_path: &Path) -> Vec<(&'static str, String)> {
     vec![
-        ("MEMORY_BIND", "10.9.8.7".to_owned()),
-        ("MEMORY_PORT", "2102".to_owned()),
-        ("MEMORY_UPSTREAM", "http://127.0.0.3:8102///".to_owned()),
-        ("MEMORY_DB", db_path.display().to_string()),
-        ("MEMORY_GATEWAY_TOKEN", "env-token".to_owned()),
-        ("MEMORY_ALLOW_NO_AUTH", "0".to_owned()),
-        ("MEMORY_CHAR_BUDGET", "3200".to_owned()),
-        ("MEMORY_MAX_BODY_BYTES", "4194304".to_owned()),
-        ("MEMORY_LARGE_BODY_BYTES", "2097152".to_owned()),
-        ("MEMORY_TOP_FACTS", "6".to_owned()),
-        ("MEMORY_TOP_EXCHANGES", "7".to_owned()),
-        ("MEMORY_RECENT_AUTO_FACTS", "8".to_owned()),
-        ("MEMORY_RESERVE_TOKENS", "400".to_owned()),
-        ("MEMORY_N_CTX_FALLBACK", "16384".to_owned()),
-        ("MEMORY_PROPS_REFRESH_SECONDS", "35".to_owned()),
-        ("MEMORY_MAX_ARCHIVE_CHARS", "160000".to_owned()),
-        ("MEMORY_AUTO_EXTRACT", "1".to_owned()),
-        ("MEMORY_INJECT_EXCHANGES", "off".to_owned()),
-        ("MEMORY_SILENT", "on".to_owned()),
-        ("MEMORY_QUESTION_GUARD", "1".to_owned()),
-        ("MEMORY_EXTRACT_MODEL", "model-env".to_owned()),
-        ("MEMORY_EXTRACT_MAX_TOKENS", "300".to_owned()),
-        ("MEMORY_EXTRACT_CONTEXT_MESSAGES", "7".to_owned()),
-        ("MEMORY_EXTRACT_CONTEXT_CHARS", "4600".to_owned()),
-        ("MEMORY_EXTRACT_EXISTING_FACTS", "26".to_owned()),
-        ("MEMORY_EXTRACT_EXISTING_CHARS", "190".to_owned()),
-        ("MEMORY_EXTRACT_MAX_ITEMS", "5".to_owned()),
-        ("MEMORY_EXTRACT_FACT_CHARS", "360".to_owned()),
-        ("MEMORY_EXTRACT_TIMEOUT_MS", "31000".to_owned()),
-        ("MEMORY_EXTRACT_WAIT_MS", "6000".to_owned()),
-        ("MEMORY_PROBE_TIMEOUT_MS", "3000".to_owned()),
-        ("MEMORY_CONNECT_TIMEOUT_MS", "5000".to_owned()),
+        ("SENSEN_BIND", "10.9.8.7".to_owned()),
+        ("SENSEN_PORT", "2102".to_owned()),
+        ("SENSEN_UPSTREAM", "http://127.0.0.3:8102///".to_owned()),
+        ("SENSEN_DB", db_path.display().to_string()),
+        ("SENSEN_TOKEN", "env-token".to_owned()),
+        ("SENSEN_ALLOW_NO_AUTH", "0".to_owned()),
+        ("SENSEN_CHAR_BUDGET", "3200".to_owned()),
+        ("SENSEN_MAX_BODY_BYTES", "4194304".to_owned()),
+        ("SENSEN_LARGE_BODY_BYTES", "2097152".to_owned()),
+        ("SENSEN_TOP_FACTS", "6".to_owned()),
+        ("SENSEN_TOP_EXCHANGES", "7".to_owned()),
+        ("SENSEN_RECENT_AUTO_FACTS", "8".to_owned()),
+        ("SENSEN_RESERVE_TOKENS", "400".to_owned()),
+        ("SENSEN_N_CTX_FALLBACK", "16384".to_owned()),
+        ("SENSEN_PROPS_REFRESH_SECONDS", "35".to_owned()),
+        ("SENSEN_MAX_ARCHIVE_CHARS", "160000".to_owned()),
+        ("SENSEN_AUTO_EXTRACT", "1".to_owned()),
+        ("SENSEN_INJECT_EXCHANGES", "off".to_owned()),
+        ("SENSEN_SILENT", "on".to_owned()),
+        ("SENSEN_QUESTION_GUARD", "1".to_owned()),
+        ("SENSEN_CONSOLIDATE", "1".to_owned()),
+        ("SENSEN_CONSOLIDATE_FACTS", "9".to_owned()),
+        ("SENSEN_SESSION_SUMMARY", "1".to_owned()),
+        ("SENSEN_SESSION_CHARS", "1200".to_owned()),
+        ("SENSEN_RECALL_TURNS", "4".to_owned()),
+        ("SENSEN_EXTRACT_MODEL", "model-env".to_owned()),
+        ("SENSEN_EXTRACT_MAX_TOKENS", "300".to_owned()),
+        ("SENSEN_EXTRACT_CONTEXT_MESSAGES", "7".to_owned()),
+        ("SENSEN_EXTRACT_CONTEXT_CHARS", "4600".to_owned()),
+        ("SENSEN_EXTRACT_EXISTING_FACTS", "26".to_owned()),
+        ("SENSEN_EXTRACT_EXISTING_CHARS", "190".to_owned()),
+        ("SENSEN_EXTRACT_MAX_ITEMS", "5".to_owned()),
+        ("SENSEN_EXTRACT_FACT_CHARS", "360".to_owned()),
+        ("SENSEN_EXTRACT_TIMEOUT_MS", "31000".to_owned()),
+        ("SENSEN_EXTRACT_WAIT_MS", "6000".to_owned()),
+        ("SENSEN_PROBE_TIMEOUT_MS", "3000".to_owned()),
+        ("SENSEN_CONNECT_TIMEOUT_MS", "5000".to_owned()),
     ]
 }
 
@@ -244,6 +257,11 @@ fn expected_from_file(db_path: PathBuf) -> Config {
         inject_exchanges: true,
         silent_memory: false,
         question_guard: false,
+        consolidate: false,
+        consolidate_facts: 7,
+        session_summary: false,
+        session_chars: 800,
+        recall_turns: 3,
         extract_model: "model-file".to_owned(),
         extract_max_tokens: 256,
         extract_context_messages: 6,
@@ -281,6 +299,11 @@ fn expected_from_env(db_path: PathBuf) -> Config {
         inject_exchanges: false,
         silent_memory: true,
         question_guard: true,
+        consolidate: true,
+        consolidate_facts: 9,
+        session_summary: true,
+        session_chars: 1200,
+        recall_turns: 4,
         extract_model: "model-env".to_owned(),
         extract_max_tokens: 300,
         extract_context_messages: 7,
@@ -321,10 +344,15 @@ fn defaults_match_python_dataclass() {
     assert!(!config.inject_exchanges);
     assert!(config.silent_memory);
     assert!(config.question_guard);
+    assert!(config.consolidate);
+    assert_eq!(config.consolidate_facts, 12);
+    assert!(config.session_summary);
+    assert_eq!(config.session_chars, 1000);
+    assert_eq!(config.recall_turns, 2);
     assert_eq!(config.extract_model, "");
-    assert_eq!(config.extract_max_tokens, 512);
-    assert_eq!(config.extract_context_messages, 4);
-    assert_eq!(config.extract_context_chars, 6000);
+    assert_eq!(config.extract_max_tokens, 1024);
+    assert_eq!(config.extract_context_messages, 8);
+    assert_eq!(config.extract_context_chars, 8000);
     assert_eq!(config.extract_existing_fact_limit, 30);
     assert_eq!(config.extract_existing_fact_chars, 500);
     assert_eq!(config.extract_max_items, 6);
@@ -345,15 +373,65 @@ fn defaults_match_python_dataclass() {
         config
     );
     let empty_env = map(&[
-        ("MEMORY_BIND", ""),
-        ("MEMORY_PORT", ""),
-        ("MEMORY_DB", ""),
-        ("MEMORY_UPSTREAM", ""),
-        ("MEMORY_ALLOW_NO_AUTH", ""),
-        ("MEMORY_EXTRACT_TIMEOUT_MS", ""),
-        ("MEMORY_EXTRACT_MODEL", ""),
+        ("SENSEN_BIND", ""),
+        ("SENSEN_PORT", ""),
+        ("SENSEN_DB", ""),
+        ("SENSEN_UPSTREAM", ""),
+        ("SENSEN_ALLOW_NO_AUTH", ""),
+        ("SENSEN_EXTRACT_TIMEOUT_MS", ""),
+        ("SENSEN_EXTRACT_MODEL", ""),
     ]);
     assert_eq!(Config::load_with(&empty_env, Some(&empty)), config);
+}
+
+#[test]
+fn legacy_memory_env_keys_are_ignored() {
+    let dir = tempdir().unwrap();
+    let empty = write_file(dir.path(), "empty.env", "");
+    let db_path = dir.path().join("sensen.sqlite3");
+    let legacy_file = write_file(
+        dir.path(),
+        "legacy.env",
+        &format!(
+            "\
+MEMORY_BIND=127.0.0.9
+MEMORY_PORT=4321
+MEMORY_UPSTREAM=http://127.0.0.9:9999
+MEMORY_DB={}
+MEMORY_GATEWAY_TOKEN=legacy-token
+MEMORY_AUTO_EXTRACT=0
+MEMORY_CONSOLIDATE=0
+MEMORY_SESSION_SUMMARY=0
+MEMORY_RECALL_TURNS=8
+",
+            dir.path().join("legacy.sqlite3").display()
+        ),
+    );
+    let db_path_text = db_path.to_string_lossy().into_owned();
+    let baseline_env = map(&[
+        ("SENSEN_DB", db_path_text.as_str()),
+        ("SENSEN_TOKEN", "current-token"),
+    ]);
+    let baseline = Config::load_with(&baseline_env, Some(&empty));
+
+    let file_config = Config::load_with(&baseline_env, Some(&legacy_file));
+    assert_eq!(file_config, baseline);
+
+    let mut legacy_env = baseline_env.clone();
+    for (key, value) in [
+        ("MEMORY_BIND", "127.0.0.9"),
+        ("MEMORY_PORT", "4321"),
+        ("MEMORY_UPSTREAM", "http://127.0.0.9:9999"),
+        ("MEMORY_TOKEN", "legacy-token"),
+        ("MEMORY_GATEWAY_TOKEN", "legacy-token"),
+        ("MEMORY_AUTO_EXTRACT", "0"),
+        ("MEMORY_CONSOLIDATE", "0"),
+        ("MEMORY_SESSION_SUMMARY", "0"),
+        ("MEMORY_RECALL_TURNS", "8"),
+    ] {
+        legacy_env.insert(key.to_owned(), value.to_owned());
+    }
+    assert_eq!(Config::load_with(&legacy_env, Some(&empty)), baseline);
 }
 
 #[test]
@@ -365,21 +443,19 @@ fn default_paths_and_tilde_expansion_follow_home() {
 
     assert_eq!(
         default_config_file(),
-        home.join(".config")
-            .join("memory-gateway")
-            .join("gateway.env")
+        home.join(".config").join("sensen").join("sensen.env")
     );
     assert_eq!(
         default_db_path(),
         home.join(".local")
             .join("share")
-            .join("memory-gateway")
-            .join("memory.sqlite3")
+            .join("sensen")
+            .join("sensen.sqlite3")
     );
 
     assert_eq!(expand_tilde("~"), home);
     assert_eq!(expand_tilde("~/"), home);
-    assert_eq!(expand_tilde("~/gateway.env"), home.join("gateway.env"));
+    assert_eq!(expand_tilde("~/sensen.env"), home.join("sensen.env"));
     assert_eq!(
         expand_tilde("~/nested//path/"),
         home.join("nested").join("path")
@@ -405,7 +481,7 @@ fn default_paths_and_tilde_expansion_follow_home() {
         PathBuf::from("a/~/not-expanded")
     );
     // Unknown ~user is left unchanged by the infallible Rust API.
-    let unknown = "~memory_gateway_no_such_user_2f6c";
+    let unknown = "~sensen_no_such_user_2f6c";
     assert_eq!(expand_tilde(unknown), PathBuf::from(unknown));
 
     // ~user resolves through the system password database when available.
@@ -449,16 +525,16 @@ fn public_paths_follow_process_home() {
         default_config_file(),
         home.path()
             .join(".config")
-            .join("memory-gateway")
-            .join("gateway.env")
+            .join("sensen")
+            .join("sensen.env")
     );
     assert_eq!(
         default_db_path(),
         home.path()
             .join(".local")
             .join("share")
-            .join("memory-gateway")
-            .join("memory.sqlite3")
+            .join("sensen")
+            .join("sensen.sqlite3")
     );
     assert_eq!(Config::default().db_path, default_db_path());
 }
@@ -471,7 +547,7 @@ fn all_settings_load_from_file_and_env_overrides_every_key() {
     let file_db = dir.path().join("from-file.sqlite3");
     let file = write_file(
         dir.path(),
-        "gateway.env",
+        "sensen.env",
         &all_settings_file_content(&file_db),
     );
     let from_file = Config::load_with(&BTreeMap::new(), Some(&file));
@@ -498,7 +574,7 @@ fn config_load_reads_all_process_env_vars() {
         "conflict.env",
         &all_settings_file_content(&conflict_db),
     );
-    guard.set("MEMORY_CONFIG", conflict_file.as_os_str());
+    guard.set("SENSEN_CONFIG", conflict_file.as_os_str());
     for (key, value) in all_settings_env_pairs(&db_path) {
         guard.set(key, value.as_str());
     }
@@ -520,26 +596,26 @@ fn config_load_file_fallback_and_config_path_resolution() {
         home.path(),
         "configs/custom.env",
         "\
-MEMORY_BIND=file-bind
-MEMORY_PORT=2222
-MEMORY_TOP_FACTS=7
-MEMORY_TOP_EXCHANGES=9
-MEMORY_CHAR_BUDGET=4000
-MEMORY_EXTRACT_MODEL=file-model
-MEMORY_UPSTREAM=http://file-upstream:8080/
-MEMORY_GATEWAY_TOKEN=file-token
-MEMORY_ALLOW_NO_AUTH=true
-MEMORY_DB=~/file.sqlite3
+SENSEN_BIND=file-bind
+SENSEN_PORT=2222
+SENSEN_TOP_FACTS=7
+SENSEN_TOP_EXCHANGES=9
+SENSEN_CHAR_BUDGET=4000
+SENSEN_EXTRACT_MODEL=file-model
+SENSEN_UPSTREAM=http://file-upstream:8080/
+SENSEN_TOKEN=file-token
+SENSEN_ALLOW_NO_AUTH=true
+SENSEN_DB=~/file.sqlite3
 ",
     );
-    guard.set("MEMORY_CONFIG", custom_file.as_os_str());
-    guard.set("MEMORY_BIND", "");
-    guard.set("MEMORY_PORT", "3333");
-    guard.set("MEMORY_TOP_FACTS", "   ");
-    guard.set("MEMORY_TOP_EXCHANGES", "");
-    guard.set("MEMORY_CHAR_BUDGET", "  ");
-    guard.set("MEMORY_GATEWAY_TOKEN", "  ");
-    guard.set("MEMORY_ALLOW_NO_AUTH", "");
+    guard.set("SENSEN_CONFIG", custom_file.as_os_str());
+    guard.set("SENSEN_BIND", "");
+    guard.set("SENSEN_PORT", "3333");
+    guard.set("SENSEN_TOP_FACTS", "   ");
+    guard.set("SENSEN_TOP_EXCHANGES", "");
+    guard.set("SENSEN_CHAR_BUDGET", "  ");
+    guard.set("SENSEN_TOKEN", "  ");
+    guard.set("SENSEN_ALLOW_NO_AUTH", "");
 
     let config = Config::load();
     assert_eq!(config.bind, "file-bind");
@@ -553,12 +629,12 @@ MEMORY_DB=~/file.sqlite3
     assert!(config.allow_no_auth);
     assert_eq!(config.db_path, home.path().join("file.sqlite3"));
 
-    // With MEMORY_CONFIG absent, the default config file under HOME is used.
+    // With SENSEN_CONFIG absent, the default config file under HOME is used.
     clear_memory_env(&mut guard);
     write_file(
         home.path(),
-        ".config/memory-gateway/gateway.env",
-        "MEMORY_BIND=from-default-home\nMEMORY_PORT=4444\n",
+        ".config/sensen/sensen.env",
+        "SENSEN_BIND=from-default-home\nSENSEN_PORT=4444\n",
     );
     let config = Config::load();
     assert_eq!(config.bind, "from-default-home");
@@ -568,31 +644,31 @@ MEMORY_DB=~/file.sqlite3
         home.path()
             .join(".local")
             .join("share")
-            .join("memory-gateway")
-            .join("memory.sqlite3")
+            .join("sensen")
+            .join("sensen.sqlite3")
     );
     assert_eq!(config.validate_auth(), Err(AUTH_ERROR.to_owned()));
 
-    // Whitespace-only MEMORY_CONFIG falls back to the default config file.
-    guard.set("MEMORY_CONFIG", "  \u{1c} ");
+    // Whitespace-only SENSEN_CONFIG falls back to the default config file.
+    guard.set("SENSEN_CONFIG", "  \u{1c} ");
     let config = Config::load();
     assert_eq!(config.bind, "from-default-home");
     assert_eq!(config.port, 4444);
 
-    // MEMORY_CONFIG is trimmed and expands ~ against the process HOME.
+    // SENSEN_CONFIG is trimmed and expands ~ against the process HOME.
     write_file(
         home.path(),
         "tilde.env",
-        "MEMORY_BIND=from-tilde\nMEMORY_PORT=5555\n",
+        "SENSEN_BIND=from-tilde\nSENSEN_PORT=5555\n",
     );
-    guard.set("MEMORY_CONFIG", "  ~/tilde.env  ");
+    guard.set("SENSEN_CONFIG", "  ~/tilde.env  ");
     let config = Config::load();
     assert_eq!(config.bind, "from-tilde");
     assert_eq!(config.port, 5555);
 
-    // A missing MEMORY_CONFIG file yields defaults (no production file read).
+    // A missing SENSEN_CONFIG file yields defaults (no production file read).
     let missing = missing_config(home.path());
-    guard.set("MEMORY_CONFIG", missing.as_os_str());
+    guard.set("SENSEN_CONFIG", missing.as_os_str());
     let config = Config::load();
     assert_eq!(config.bind, "0.0.0.0");
     assert_eq!(config.port, 1234);
@@ -607,36 +683,36 @@ fn precedence_env_over_file_and_empty_values_fall_through() {
     let file_db = dir.path().join("from-file.sqlite3");
     let content = format!(
         "\
-MEMORY_BIND=file-bind
-MEMORY_PORT=2222
-MEMORY_TOP_FACTS=4
-MEMORY_TOP_EXCHANGES=6
-MEMORY_EXTRACT_MODEL=file-model
-MEMORY_GATEWAY_TOKEN=file-token
-MEMORY_ALLOW_NO_AUTH=1
-MEMORY_CHAR_BUDGET=4000
-MEMORY_RECENT_AUTO_FACTS=10
-MEMORY_LARGE_BODY_BYTES=2048
-MEMORY_UPSTREAM=
-MEMORY_RESERVE_TOKENS=
-MEMORY_DB={}
+SENSEN_BIND=file-bind
+SENSEN_PORT=2222
+SENSEN_TOP_FACTS=4
+SENSEN_TOP_EXCHANGES=6
+SENSEN_EXTRACT_MODEL=file-model
+SENSEN_TOKEN=file-token
+SENSEN_ALLOW_NO_AUTH=1
+SENSEN_CHAR_BUDGET=4000
+SENSEN_RECENT_AUTO_FACTS=10
+SENSEN_LARGE_BODY_BYTES=2048
+SENSEN_UPSTREAM=
+SENSEN_RESERVE_TOKENS=
+SENSEN_DB={}
 ",
         file_db.display()
     );
-    let file = write_file(dir.path(), "gateway.env", &content);
+    let file = write_file(dir.path(), "sensen.env", &content);
     let env = map(&[
-        ("MEMORY_BIND", ""),
-        ("MEMORY_PORT", "3333"),
-        ("MEMORY_TOP_FACTS", "  "),
-        ("MEMORY_TOP_EXCHANGES", ""),
-        ("MEMORY_EXTRACT_MODEL", ""),
-        ("MEMORY_GATEWAY_TOKEN", "  "),
-        ("MEMORY_ALLOW_NO_AUTH", ""),
-        ("MEMORY_CHAR_BUDGET", "   "),
-        ("MEMORY_RECENT_AUTO_FACTS", ""),
-        ("MEMORY_LARGE_BODY_BYTES", ""),
-        ("MEMORY_UPSTREAM", ""),
-        ("MEMORY_DB", ""),
+        ("SENSEN_BIND", ""),
+        ("SENSEN_PORT", "3333"),
+        ("SENSEN_TOP_FACTS", "  "),
+        ("SENSEN_TOP_EXCHANGES", ""),
+        ("SENSEN_EXTRACT_MODEL", ""),
+        ("SENSEN_TOKEN", "  "),
+        ("SENSEN_ALLOW_NO_AUTH", ""),
+        ("SENSEN_CHAR_BUDGET", "   "),
+        ("SENSEN_RECENT_AUTO_FACTS", ""),
+        ("SENSEN_LARGE_BODY_BYTES", ""),
+        ("SENSEN_UPSTREAM", ""),
+        ("SENSEN_DB", ""),
     ]);
     let config = Config::load_with(&env, Some(&file));
 
@@ -667,57 +743,57 @@ fn parse_env_file_syntax_matches_python() {
         "   # indented comment",
         "",
         "\t# tab-indented comment",
-        "export MEMORY_BIND=192.168.1.5",
-        "export   MEMORY_PORT = 4321",
-        "MEMORY_GATEWAY_TOKEN=\"quoted token\"",
-        "MEMORY_UPSTREAM='http://example.test:8080/'",
-        "export MEMORY_EXTRACT_MODEL=model-one",
-        "MEMORY_EXTRACT_MODEL=model-two",
-        "MEMORY_DB=/tmp/first.sqlite3",
-        "MEMORY_DB=/tmp/second.sqlite3",
+        "export SENSEN_BIND=192.168.1.5",
+        "export   SENSEN_PORT = 4321",
+        "SENSEN_TOKEN=\"quoted token\"",
+        "SENSEN_UPSTREAM='http://example.test:8080/'",
+        "export SENSEN_EXTRACT_MODEL=model-one",
+        "SENSEN_EXTRACT_MODEL=model-two",
+        "SENSEN_DB=/tmp/first.sqlite3",
+        "SENSEN_DB=/tmp/second.sqlite3",
         "not a valid line",
         "=missing-name",
-        "MEMORY_EMPTY=",
-        "MEMORY_QUOTED_EMPTY=\"\"",
-        "MEMORY_MISMATCHED=\"abc'",
-        "MEMORY_HASH=value#with#hash",
-        "MEMORY_EQ=a=b=c",
-        "MEMORY_SPACES=\"  kept spaces  \"",
-        "MEMORY_SINGLE_QUOTE_ONLY='",
-        "MEMORY_QUOTED_INNER=\"a\"b\"",
-        "MEMORY_INLINE_COMMENT=foo # not a comment",
-        "export\tMEMORY_TAB_EXPORT=not-exported",
-        "MEMORY_EXPORT_WORD=export VALUE",
+        "SENSEN_EMPTY=",
+        "SENSEN_QUOTED_EMPTY=\"\"",
+        "SENSEN_MISMATCHED=\"abc'",
+        "SENSEN_HASH=value#with#hash",
+        "SENSEN_EQ=a=b=c",
+        "SENSEN_SPACES=\"  kept spaces  \"",
+        "SENSEN_SINGLE_QUOTE_ONLY='",
+        "SENSEN_QUOTED_INNER=\"a\"b\"",
+        "SENSEN_INLINE_COMMENT=foo # not a comment",
+        "export\tSENSEN_TAB_EXPORT=not-exported",
+        "SENSEN_EXPORT_WORD=export VALUE",
         "export =empty-export-name",
         "export",
-        "MEMORY_BIND = 10.0.0.1",
-        "\tMEMORY_TOP_FACTS = 7",
-        "MEMORY_DOUBLE_QUOTED=\"a b\"",
-        "MEMORY_SINGLE_QUOTED='c d'",
+        "SENSEN_BIND = 10.0.0.1",
+        "\tSENSEN_TOP_FACTS = 7",
+        "SENSEN_DOUBLE_QUOTED=\"a b\"",
+        "SENSEN_SINGLE_QUOTED='c d'",
     ];
     let path = write_file(dir.path(), "syntax.env", &format!("{}\n", lines.join("\n")));
 
     let expected = map(&[
-        ("MEMORY_BIND", "10.0.0.1"),
-        ("MEMORY_PORT", "4321"),
-        ("MEMORY_GATEWAY_TOKEN", "quoted token"),
-        ("MEMORY_UPSTREAM", "http://example.test:8080/"),
-        ("MEMORY_EXTRACT_MODEL", "model-two"),
-        ("MEMORY_DB", "/tmp/second.sqlite3"),
-        ("MEMORY_EMPTY", ""),
-        ("MEMORY_QUOTED_EMPTY", ""),
-        ("MEMORY_MISMATCHED", "\"abc'"),
-        ("MEMORY_HASH", "value#with#hash"),
-        ("MEMORY_EQ", "a=b=c"),
-        ("MEMORY_SPACES", "  kept spaces  "),
-        ("MEMORY_SINGLE_QUOTE_ONLY", "'"),
-        ("MEMORY_QUOTED_INNER", "a\"b"),
-        ("MEMORY_INLINE_COMMENT", "foo # not a comment"),
-        ("export\tMEMORY_TAB_EXPORT", "not-exported"),
-        ("MEMORY_EXPORT_WORD", "export VALUE"),
-        ("MEMORY_TOP_FACTS", "7"),
-        ("MEMORY_DOUBLE_QUOTED", "a b"),
-        ("MEMORY_SINGLE_QUOTED", "c d"),
+        ("SENSEN_BIND", "10.0.0.1"),
+        ("SENSEN_PORT", "4321"),
+        ("SENSEN_TOKEN", "quoted token"),
+        ("SENSEN_UPSTREAM", "http://example.test:8080/"),
+        ("SENSEN_EXTRACT_MODEL", "model-two"),
+        ("SENSEN_DB", "/tmp/second.sqlite3"),
+        ("SENSEN_EMPTY", ""),
+        ("SENSEN_QUOTED_EMPTY", ""),
+        ("SENSEN_MISMATCHED", "\"abc'"),
+        ("SENSEN_HASH", "value#with#hash"),
+        ("SENSEN_EQ", "a=b=c"),
+        ("SENSEN_SPACES", "  kept spaces  "),
+        ("SENSEN_SINGLE_QUOTE_ONLY", "'"),
+        ("SENSEN_QUOTED_INNER", "a\"b"),
+        ("SENSEN_INLINE_COMMENT", "foo # not a comment"),
+        ("export\tSENSEN_TAB_EXPORT", "not-exported"),
+        ("SENSEN_EXPORT_WORD", "export VALUE"),
+        ("SENSEN_TOP_FACTS", "7"),
+        ("SENSEN_DOUBLE_QUOTED", "a b"),
+        ("SENSEN_SINGLE_QUOTED", "c d"),
     ]);
     assert_eq!(parse_env_file(&path), expected);
 }
@@ -726,32 +802,32 @@ fn parse_env_file_syntax_matches_python() {
 fn parse_env_file_handles_crlf_cr_and_unicode_line_separators() {
     let _lock = test_lock();
     let dir = tempdir().unwrap();
-    let content = "MEMORY_BIND=10.0.0.1\r\n\
-MEMORY_PORT=1111\r\n\
+    let content = "SENSEN_BIND=10.0.0.1\r\n\
+SENSEN_PORT=1111\r\n\
 \r\n\
 # comment\r\n\
-MEMORY_TOP_FACTS=3\r\
-MEMORY_TOP_EXCHANGES=4\r\u{2028}\
-MEMORY_RECENT_AUTO_FACTS=5\u{2029}\
-MEMORY_EXTRACT_MODEL=line\u{000b}\
-MEMORY_LARGE_BODY_BYTES=2048\u{000c}\
-MEMORY_MAX_ARCHIVE_CHARS=4096\u{001c}\
-MEMORY_PROPS_REFRESH_SECONDS=8\u{001d}\
-MEMORY_CONNECT_TIMEOUT_MS=2000\u{0085}\
-MEMORY_PROBE_TIMEOUT_MS=1500";
+SENSEN_TOP_FACTS=3\r\
+SENSEN_TOP_EXCHANGES=4\r\u{2028}\
+SENSEN_RECENT_AUTO_FACTS=5\u{2029}\
+SENSEN_EXTRACT_MODEL=line\u{000b}\
+SENSEN_LARGE_BODY_BYTES=2048\u{000c}\
+SENSEN_MAX_ARCHIVE_CHARS=4096\u{001c}\
+SENSEN_PROPS_REFRESH_SECONDS=8\u{001d}\
+SENSEN_CONNECT_TIMEOUT_MS=2000\u{0085}\
+SENSEN_PROBE_TIMEOUT_MS=1500";
     let path = write_file(dir.path(), "line-endings.env", content);
     let expected = map(&[
-        ("MEMORY_BIND", "10.0.0.1"),
-        ("MEMORY_PORT", "1111"),
-        ("MEMORY_TOP_FACTS", "3"),
-        ("MEMORY_TOP_EXCHANGES", "4"),
-        ("MEMORY_RECENT_AUTO_FACTS", "5"),
-        ("MEMORY_EXTRACT_MODEL", "line"),
-        ("MEMORY_LARGE_BODY_BYTES", "2048"),
-        ("MEMORY_MAX_ARCHIVE_CHARS", "4096"),
-        ("MEMORY_PROPS_REFRESH_SECONDS", "8"),
-        ("MEMORY_CONNECT_TIMEOUT_MS", "2000"),
-        ("MEMORY_PROBE_TIMEOUT_MS", "1500"),
+        ("SENSEN_BIND", "10.0.0.1"),
+        ("SENSEN_PORT", "1111"),
+        ("SENSEN_TOP_FACTS", "3"),
+        ("SENSEN_TOP_EXCHANGES", "4"),
+        ("SENSEN_RECENT_AUTO_FACTS", "5"),
+        ("SENSEN_EXTRACT_MODEL", "line"),
+        ("SENSEN_LARGE_BODY_BYTES", "2048"),
+        ("SENSEN_MAX_ARCHIVE_CHARS", "4096"),
+        ("SENSEN_PROPS_REFRESH_SECONDS", "8"),
+        ("SENSEN_CONNECT_TIMEOUT_MS", "2000"),
+        ("SENSEN_PROBE_TIMEOUT_MS", "1500"),
     ]);
     assert_eq!(parse_env_file(&path), expected);
 }
@@ -770,19 +846,19 @@ fn parse_env_file_empty_for_missing_non_file_and_unreadable_paths() {
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
-        let target = write_file(dir.path(), "target.env", "MEMORY_BIND=from-symlink\n");
+        let target = write_file(dir.path(), "target.env", "SENSEN_BIND=from-symlink\n");
         let link = dir.path().join("link.env");
         symlink(&target, &link).unwrap();
         assert_eq!(
             parse_env_file(&link),
-            map(&[("MEMORY_BIND", "from-symlink")])
+            map(&[("SENSEN_BIND", "from-symlink")])
         );
 
         let broken = dir.path().join("broken.env");
         symlink(dir.path().join("does-not-exist.env"), &broken).unwrap();
         assert!(parse_env_file(&broken).is_empty());
 
-        let unreadable = write_file(dir.path(), "unreadable.env", "MEMORY_BIND=hidden\n");
+        let unreadable = write_file(dir.path(), "unreadable.env", "SENSEN_BIND=hidden\n");
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
         let readable = fs::read(&unreadable).is_ok();
         let parsed_empty = parse_env_file(&unreadable).is_empty();
@@ -814,7 +890,7 @@ fn bool_parsing_matches_python() {
         "\u{00a0}yes\u{00a0}",
         "\u{1c}on\u{1c}",
     ] {
-        let config = load(&[("MEMORY_ALLOW_NO_AUTH", value)]);
+        let config = load(&[("SENSEN_ALLOW_NO_AUTH", value)]);
         assert!(config.allow_no_auth, "value {value:?} should be true");
     }
 
@@ -833,11 +909,15 @@ fn bool_parsing_matches_python() {
         "\u{1c}0\u{1c}",
     ] {
         let config = load(&[
-            ("MEMORY_AUTO_EXTRACT", value),
-            ("MEMORY_QUESTION_GUARD", value),
+            ("SENSEN_AUTO_EXTRACT", value),
+            ("SENSEN_QUESTION_GUARD", value),
+            ("SENSEN_CONSOLIDATE", value),
+            ("SENSEN_SESSION_SUMMARY", value),
         ]);
         assert!(!config.auto_extract, "value {value:?} should be false");
         assert!(!config.question_guard, "value {value:?} should be false");
+        assert!(!config.consolidate, "value {value:?} should be false");
+        assert!(!config.session_summary, "value {value:?} should be false");
     }
 
     for value in [
@@ -855,11 +935,13 @@ fn bool_parsing_matches_python() {
         "\u{1c}\u{1c}",
     ] {
         let config = load(&[
-            ("MEMORY_ALLOW_NO_AUTH", value),
-            ("MEMORY_AUTO_EXTRACT", value),
-            ("MEMORY_INJECT_EXCHANGES", value),
-            ("MEMORY_SILENT", value),
-            ("MEMORY_QUESTION_GUARD", value),
+            ("SENSEN_ALLOW_NO_AUTH", value),
+            ("SENSEN_AUTO_EXTRACT", value),
+            ("SENSEN_INJECT_EXCHANGES", value),
+            ("SENSEN_SILENT", value),
+            ("SENSEN_QUESTION_GUARD", value),
+            ("SENSEN_CONSOLIDATE", value),
+            ("SENSEN_SESSION_SUMMARY", value),
         ]);
         assert!(
             !config.allow_no_auth,
@@ -881,6 +963,14 @@ fn bool_parsing_matches_python() {
             config.question_guard,
             "value {value:?} should keep true default"
         );
+        assert!(
+            config.consolidate,
+            "value {value:?} should keep true default"
+        );
+        assert!(
+            config.session_summary,
+            "value {value:?} should keep true default"
+        );
     }
 
     // Empty env values fall through to the file; whitespace-only values do not
@@ -888,13 +978,13 @@ fn bool_parsing_matches_python() {
     let file = write_file(
         dir.path(),
         "bools.env",
-        "MEMORY_ALLOW_NO_AUTH=1\nMEMORY_AUTO_EXTRACT=0\n",
+        "SENSEN_ALLOW_NO_AUTH=1\nSENSEN_AUTO_EXTRACT=0\n",
     );
-    let config = Config::load_with(&map(&[("MEMORY_ALLOW_NO_AUTH", "")]), Some(&file));
+    let config = Config::load_with(&map(&[("SENSEN_ALLOW_NO_AUTH", "")]), Some(&file));
     assert!(config.allow_no_auth);
-    let config = Config::load_with(&map(&[("MEMORY_AUTO_EXTRACT", "")]), Some(&file));
+    let config = Config::load_with(&map(&[("SENSEN_AUTO_EXTRACT", "")]), Some(&file));
     assert!(!config.auto_extract);
-    let config = Config::load_with(&map(&[("MEMORY_ALLOW_NO_AUTH", " ")]), Some(&file));
+    let config = Config::load_with(&map(&[("SENSEN_ALLOW_NO_AUTH", " ")]), Some(&file));
     assert!(!config.allow_no_auth);
 }
 
@@ -904,7 +994,7 @@ fn int_parsing_matches_python() {
     let dir = tempdir().unwrap();
     let missing = missing_config(dir.path());
     let port =
-        |value: &str| Config::load_with(&map(&[("MEMORY_PORT", value)]), Some(&missing)).port;
+        |value: &str| Config::load_with(&map(&[("SENSEN_PORT", value)]), Some(&missing)).port;
 
     let valid: &[(&str, i64)] = &[
         ("0", 0),
@@ -1006,50 +1096,62 @@ fn integer_clamping_matches_python() {
         }};
     }
 
-    check_minimum!("MEMORY_CHAR_BUDGET", memory_char_budget, 100, 3000);
-    check_minimum!("MEMORY_MAX_BODY_BYTES", max_body_bytes, 1024, 268_435_456);
-    check_minimum!("MEMORY_LARGE_BODY_BYTES", large_body_bytes, 1024, 8_388_608);
-    check_minimum!("MEMORY_TOP_FACTS", top_facts, 1, 8);
-    check_minimum!("MEMORY_TOP_EXCHANGES", top_exchanges, 1, 8);
-    check_minimum!("MEMORY_RECENT_AUTO_FACTS", recent_auto_facts, 0, 12);
-    check_minimum!("MEMORY_RESERVE_TOKENS", reserve_tokens, 0, 1024);
-    check_minimum!("MEMORY_N_CTX_FALLBACK", n_ctx_fallback, 1024, 32768);
-    check_minimum!("MEMORY_PROPS_REFRESH_SECONDS", props_refresh_seconds, 5, 60);
-    check_minimum!("MEMORY_MAX_ARCHIVE_CHARS", max_archive_chars, 1024, 200_000);
-    check_minimum!("MEMORY_EXTRACT_MAX_TOKENS", extract_max_tokens, 32, 512);
+    check_minimum!("SENSEN_CHAR_BUDGET", memory_char_budget, 100, 3000);
+    check_minimum!("SENSEN_MAX_BODY_BYTES", max_body_bytes, 1024, 268_435_456);
+    check_minimum!("SENSEN_LARGE_BODY_BYTES", large_body_bytes, 1024, 8_388_608);
+    check_minimum!("SENSEN_TOP_FACTS", top_facts, 1, 8);
+    check_minimum!("SENSEN_TOP_EXCHANGES", top_exchanges, 1, 8);
+    check_minimum!("SENSEN_RECENT_AUTO_FACTS", recent_auto_facts, 0, 12);
+    check_minimum!("SENSEN_RESERVE_TOKENS", reserve_tokens, 0, 1024);
+    check_minimum!("SENSEN_N_CTX_FALLBACK", n_ctx_fallback, 1024, 32768);
+    check_minimum!("SENSEN_PROPS_REFRESH_SECONDS", props_refresh_seconds, 5, 60);
+    check_minimum!("SENSEN_MAX_ARCHIVE_CHARS", max_archive_chars, 1024, 200_000);
+    check_minimum!("SENSEN_CONSOLIDATE_FACTS", consolidate_facts, 1, 12);
+    check_minimum!("SENSEN_SESSION_CHARS", session_chars, 100, 1000);
+    check_minimum!("SENSEN_RECALL_TURNS", recall_turns, 0, 2);
+    check_minimum!("SENSEN_EXTRACT_MAX_TOKENS", extract_max_tokens, 32, 1024);
     check_minimum!(
-        "MEMORY_EXTRACT_CONTEXT_MESSAGES",
+        "SENSEN_EXTRACT_CONTEXT_MESSAGES",
         extract_context_messages,
         1,
-        4
+        8
     );
     check_minimum!(
-        "MEMORY_EXTRACT_CONTEXT_CHARS",
+        "SENSEN_EXTRACT_CONTEXT_CHARS",
         extract_context_chars,
         200,
-        6000
+        8000
     );
     check_minimum!(
-        "MEMORY_EXTRACT_EXISTING_FACTS",
+        "SENSEN_EXTRACT_EXISTING_FACTS",
         extract_existing_fact_limit,
         1,
         30
     );
     check_minimum!(
-        "MEMORY_EXTRACT_EXISTING_CHARS",
+        "SENSEN_EXTRACT_EXISTING_CHARS",
         extract_existing_fact_chars,
         60,
         500
     );
-    check_minimum!("MEMORY_EXTRACT_MAX_ITEMS", extract_max_items, 1, 6);
-    check_minimum!("MEMORY_EXTRACT_FACT_CHARS", extract_fact_max_chars, 40, 500);
+    check_minimum!("SENSEN_EXTRACT_MAX_ITEMS", extract_max_items, 1, 6);
+    check_minimum!("SENSEN_EXTRACT_FACT_CHARS", extract_fact_max_chars, 40, 500);
+    assert_eq!(
+        load(&[("SENSEN_CONSOLIDATE_FACTS", "65")]).consolidate_facts,
+        64
+    );
+    assert_eq!(
+        load(&[("SENSEN_SESSION_CHARS", "2500")]).session_chars,
+        2000
+    );
+    assert_eq!(load(&[("SENSEN_RECALL_TURNS", "12")]).recall_turns, 8);
 
     // Port is intentionally not clamped: invalid values survive so startup can
     // reject them rather than silently listening somewhere else.
-    assert_eq!(load(&[("MEMORY_PORT", "-1")]).port, -1);
-    assert_eq!(load(&[("MEMORY_PORT", "0")]).port, 0);
-    assert_eq!(load(&[("MEMORY_PORT", "99999")]).port, 99999);
-    assert_eq!(load(&[("MEMORY_PORT", "not-an-int")]).port, 1234);
+    assert_eq!(load(&[("SENSEN_PORT", "-1")]).port, -1);
+    assert_eq!(load(&[("SENSEN_PORT", "0")]).port, 0);
+    assert_eq!(load(&[("SENSEN_PORT", "99999")]).port, 99999);
+    assert_eq!(load(&[("SENSEN_PORT", "not-an-int")]).port, 1234);
 }
 
 #[test]
@@ -1060,7 +1162,7 @@ fn timeout_parsing_and_clamping_match_python() {
     let load = |pairs: &[(&str, &str)]| Config::load_with(&map(pairs), Some(&missing));
 
     let timeout =
-        |value: &str| load(&[("MEMORY_EXTRACT_TIMEOUT_MS", value)]).extract_timeout_seconds;
+        |value: &str| load(&[("SENSEN_EXTRACT_TIMEOUT_MS", value)]).extract_timeout_seconds;
     assert_eq!(timeout("120000"), 120.0);
     assert_eq!(timeout("45000"), 45.0);
     assert_eq!(timeout("1000"), 1.0);
@@ -1076,7 +1178,7 @@ fn timeout_parsing_and_clamping_match_python() {
     assert_eq!(timeout("1e3"), 120.0);
     assert_eq!(timeout(""), 120.0);
 
-    let wait = |value: &str| load(&[("MEMORY_EXTRACT_WAIT_MS", value)]).extract_wait_seconds;
+    let wait = |value: &str| load(&[("SENSEN_EXTRACT_WAIT_MS", value)]).extract_wait_seconds;
     assert_eq!(wait("0"), 0.0);
     assert_eq!(wait("1"), 1.0 / 1000.0);
     assert_eq!(wait("-1000"), 0.0);
@@ -1085,7 +1187,7 @@ fn timeout_parsing_and_clamping_match_python() {
     assert_eq!(wait("invalid"), 20.0);
     assert_eq!(wait(""), 20.0);
 
-    let probe = |value: &str| load(&[("MEMORY_PROBE_TIMEOUT_MS", value)]).upstream_probe_timeout;
+    let probe = |value: &str| load(&[("SENSEN_PROBE_TIMEOUT_MS", value)]).upstream_probe_timeout;
     assert_eq!(probe("5000"), 5.0);
     assert_eq!(probe("1000"), 1.0);
     assert_eq!(probe("999"), 1.0);
@@ -1096,7 +1198,7 @@ fn timeout_parsing_and_clamping_match_python() {
     assert_eq!(probe(""), 5.0);
 
     let connect =
-        |value: &str| load(&[("MEMORY_CONNECT_TIMEOUT_MS", value)]).stream_connect_timeout;
+        |value: &str| load(&[("SENSEN_CONNECT_TIMEOUT_MS", value)]).stream_connect_timeout;
     assert_eq!(connect("10000"), 10.0);
     assert_eq!(connect("999"), 1.0);
     assert_eq!(connect("7500"), 7.5);
@@ -1149,14 +1251,14 @@ fn validate_auth_matches_create_app_message() {
     let empty = Config::load_with(&BTreeMap::new(), Some(&missing));
     assert_eq!(empty.validate_auth(), Err(AUTH_ERROR.to_owned()));
 
-    let allow = Config::load_with(&map(&[("MEMORY_ALLOW_NO_AUTH", "1")]), Some(&missing));
+    let allow = Config::load_with(&map(&[("SENSEN_ALLOW_NO_AUTH", "1")]), Some(&missing));
     assert!(allow.validate_auth().is_ok());
 
-    let file = write_file(dir.path(), "auth.env", "MEMORY_GATEWAY_TOKEN=file-secret\n");
+    let file = write_file(dir.path(), "auth.env", "SENSEN_TOKEN=file-secret\n");
     let from_file = Config::load_with(&BTreeMap::new(), Some(&file));
     assert!(from_file.validate_auth().is_ok());
 
-    let spaced = write_file(dir.path(), "spaced.env", "MEMORY_GATEWAY_TOKEN=\"  \"\n");
+    let spaced = write_file(dir.path(), "spaced.env", "SENSEN_TOKEN=\"  \"\n");
     let config = Config::load_with(&BTreeMap::new(), Some(&spaced));
     assert_eq!(config.token, "  ");
     assert!(config.validate_auth().is_ok());
@@ -1170,12 +1272,12 @@ fn string_values_are_raw_and_upstream_strips_trailing_slashes() {
     let load = |pairs: &[(&str, &str)]| Config::load_with(&map(pairs), Some(&missing));
 
     let config = load(&[
-        ("MEMORY_BIND", "  0.0.0.0  "),
-        ("MEMORY_PORT", " 4321 "),
-        ("MEMORY_UPSTREAM", " http://example.test/ "),
-        ("MEMORY_GATEWAY_TOKEN", "  spaced-token  "),
-        ("MEMORY_EXTRACT_MODEL", "  model  "),
-        ("MEMORY_DB", " /tmp/raw db.sqlite3 "),
+        ("SENSEN_BIND", "  0.0.0.0  "),
+        ("SENSEN_PORT", " 4321 "),
+        ("SENSEN_UPSTREAM", " http://example.test/ "),
+        ("SENSEN_TOKEN", "  spaced-token  "),
+        ("SENSEN_EXTRACT_MODEL", "  model  "),
+        ("SENSEN_DB", " /tmp/raw db.sqlite3 "),
     ]);
     assert_eq!(config.bind, "  0.0.0.0  ");
     assert_eq!(config.port, 4321);
@@ -1194,7 +1296,7 @@ fn string_values_are_raw_and_upstream_strips_trailing_slashes() {
         ("/", ""),
         ("   ", "   "),
     ] {
-        let config = load(&[("MEMORY_UPSTREAM", raw)]);
+        let config = load(&[("SENSEN_UPSTREAM", raw)]);
         assert_eq!(config.upstream, expected, "raw {raw:?}");
     }
 }
@@ -1205,7 +1307,7 @@ fn load_with_uses_home_from_env_map_for_defaults_and_tilde() {
     let home = tempdir().unwrap();
     let home_str = home.path().to_str().expect("temp home is UTF-8");
 
-    // With HOME in the env map and no MEMORY_DB/MEMORY_CONFIG, both the default
+    // With HOME in the env map and no SENSEN_DB/SENSEN_CONFIG, both the default
     // DB path and default config file follow the map's HOME.
     let env = map(&[("HOME", home_str)]);
     let config = Config::load_with(&env, None);
@@ -1214,22 +1316,22 @@ fn load_with_uses_home_from_env_map_for_defaults_and_tilde() {
         home.path()
             .join(".local")
             .join("share")
-            .join("memory-gateway")
-            .join("memory.sqlite3")
+            .join("sensen")
+            .join("sensen.sqlite3")
     );
     assert_eq!(config.bind, "0.0.0.0");
     assert_eq!(config.port, 1234);
 
-    // ~ in MEMORY_DB expands against the env map's HOME.
-    let env = map(&[("HOME", home_str), ("MEMORY_DB", "~/data/tilde.sqlite3")]);
+    // ~ in SENSEN_DB expands against the env map's HOME.
+    let env = map(&[("HOME", home_str), ("SENSEN_DB", "~/data/tilde.sqlite3")]);
     let config = Config::load_with(&env, Some(&missing_config(home.path())));
     assert_eq!(config.db_path, home.path().join("data/tilde.sqlite3"));
 
-    // The default config file under HOME is read when MEMORY_CONFIG is absent.
+    // The default config file under HOME is read when SENSEN_CONFIG is absent.
     let default_file = write_file(
         home.path(),
-        ".config/memory-gateway/gateway.env",
-        "MEMORY_BIND=from-default\nMEMORY_PORT=6001\n",
+        ".config/sensen/sensen.env",
+        "SENSEN_BIND=from-default\nSENSEN_PORT=6001\n",
     );
     assert!(default_file.exists());
     let env = map(&[("HOME", home_str)]);
@@ -1237,29 +1339,29 @@ fn load_with_uses_home_from_env_map_for_defaults_and_tilde() {
     assert_eq!(config.bind, "from-default");
     assert_eq!(config.port, 6001);
 
-    // MEMORY_CONFIG is trimmed and expands ~ against the env map's HOME.
+    // SENSEN_CONFIG is trimmed and expands ~ against the env map's HOME.
     write_file(
         home.path(),
         "custom.env",
-        "MEMORY_BIND=from-custom\nMEMORY_PORT=6002\n",
+        "SENSEN_BIND=from-custom\nSENSEN_PORT=6002\n",
     );
-    let env = map(&[("HOME", home_str), ("MEMORY_CONFIG", "  \t~/custom.env  ")]);
+    let env = map(&[("HOME", home_str), ("SENSEN_CONFIG", "  \t~/custom.env  ")]);
     let config = Config::load_with(&env, None);
     assert_eq!(config.bind, "from-custom");
     assert_eq!(config.port, 6002);
 
-    // Whitespace-only MEMORY_CONFIG falls back to the default path.
-    let env = map(&[("HOME", home_str), ("MEMORY_CONFIG", "  \u{1c} ")]);
+    // Whitespace-only SENSEN_CONFIG falls back to the default path.
+    let env = map(&[("HOME", home_str), ("SENSEN_CONFIG", "  \u{1c} ")]);
     let config = Config::load_with(&env, None);
     assert_eq!(config.bind, "from-default");
     assert_eq!(config.port, 6001);
 
     // An explicit config path expands ~ against the env map's HOME and wins
-    // over MEMORY_CONFIG.
+    // over SENSEN_CONFIG.
     let explicit_file = write_file(
         home.path(),
         "explicit.env",
-        "MEMORY_BIND=from-explicit\nMEMORY_PORT=6003\n",
+        "SENSEN_BIND=from-explicit\nSENSEN_PORT=6003\n",
     );
     let config = Config::load_with(
         &map(&[("HOME", home_str)]),
@@ -1269,29 +1371,29 @@ fn load_with_uses_home_from_env_map_for_defaults_and_tilde() {
     assert_eq!(config.port, 6003);
     let env = map(&[
         ("HOME", home_str),
-        ("MEMORY_CONFIG", default_file.to_str().unwrap()),
+        ("SENSEN_CONFIG", default_file.to_str().unwrap()),
     ]);
     let config = Config::load_with(&env, Some(&explicit_file));
     assert_eq!(config.bind, "from-explicit");
     assert_eq!(config.port, 6003);
 
-    // A MEMORY_CONFIG entry inside the env file does not select another file.
+    // A SENSEN_CONFIG entry inside the env file does not select another file.
     let other = write_file(
         home.path(),
         "other.env",
-        "MEMORY_BIND=from-other\nMEMORY_PORT=6009\n",
+        "SENSEN_BIND=from-other\nSENSEN_PORT=6009\n",
     );
     let selector = write_file(
         home.path(),
         "selector.env",
         &format!(
-            "MEMORY_CONFIG={}\nMEMORY_BIND=from-selector\nMEMORY_PORT=6004\n",
+            "SENSEN_CONFIG={}\nSENSEN_BIND=from-selector\nSENSEN_PORT=6004\n",
             other.display()
         ),
     );
     let env = map(&[
         ("HOME", home_str),
-        ("MEMORY_CONFIG", selector.to_str().unwrap()),
+        ("SENSEN_CONFIG", selector.to_str().unwrap()),
     ]);
     let config = Config::load_with(&env, None);
     assert_eq!(config.bind, "from-selector");

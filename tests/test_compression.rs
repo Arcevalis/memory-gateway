@@ -7,8 +7,8 @@ use bytes::Bytes;
 use common::*;
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
-use memory_gateway::config::Config;
-use memory_gateway::upstream::{UpstreamClient, decode_content_encoding};
+use sensen::config::Config;
+use sensen::upstream::{UpstreamClient, decode_content_encoding};
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -21,7 +21,7 @@ async fn setup_with(
 ) -> (tempfile::TempDir, MockUpstream, GatewayServer) {
     let mock = MockUpstream::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let mut config = test_config(&mock.url, dir.path().join("memory.sqlite3"));
+    let mut config = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
     adjust(&mut config);
     let gw = GatewayServer::start(config).await;
     (dir, mock, gw)

@@ -3,10 +3,11 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use memory_gateway::config::Config;
-use memory_gateway::extractor::EXTRACTION_MARKER;
-use memory_gateway::question_guard::{QUESTION_GUARD, REPEATED_QUESTION_GUARD};
-use memory_gateway::retrieval::SILENT_MEMORY_POLICY;
+use sensen::config::Config;
+use sensen::extractor::EXTRACTION_MARKER;
+use sensen::question_guard::{QUESTION_GUARD, REPEATED_QUESTION_GUARD};
+use sensen::retrieval::SILENT_SENSEN_POLICY;
+use sensen::store::NewEvidence;
 use serde_json::{Value, json};
 
 fn chat_payload(messages: Value) -> Value {
@@ -61,7 +62,7 @@ async fn post_chat(gw: &GatewayServer, payload: &Value) -> reqwest::Response {
 async fn setup() -> (tempfile::TempDir, MockUpstream, GatewayServer) {
     let mock = MockUpstream::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let cfg = test_config(&mock.url, dir.path().join("memory.sqlite3"));
+    let cfg = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
     let gw = GatewayServer::start(cfg).await;
     (dir, mock, gw)
 }
@@ -71,7 +72,7 @@ async fn setup_with(
 ) -> (tempfile::TempDir, MockUpstream, GatewayServer) {
     let mock = MockUpstream::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = test_config(&mock.url, dir.path().join("memory.sqlite3"));
+    let mut cfg = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
     adjust(&mut cfg);
     let gw = GatewayServer::start(cfg).await;
     (dir, mock, gw)
@@ -1015,7 +1016,7 @@ async fn test_silent_memory_policy_is_injected_but_not_visible() {
     assert_eq!(response.status(), 200);
     let body = response.text().await.unwrap();
     assert!(body.contains("Plain answer."));
-    assert!(!body.contains(SILENT_MEMORY_POLICY));
+    assert!(!body.contains(SILENT_SENSEN_POLICY));
     let requests = mock.state.chat_requests();
     let upstream_messages = requests[0].json.as_ref().unwrap()["messages"]
         .as_array()
@@ -1023,7 +1024,7 @@ async fn test_silent_memory_policy_is_injected_but_not_visible() {
     assert_eq!(upstream_messages[0]["content"], "You are helpful.");
     assert_eq!(
         upstream_messages[1],
-        json!({"role": "system", "content": SILENT_MEMORY_POLICY})
+        json!({"role": "system", "content": SILENT_SENSEN_POLICY})
     );
     assert_eq!(
         upstream_messages[2],
@@ -1041,7 +1042,7 @@ async fn test_silent_memory_policy_is_injected_but_not_visible() {
         !exchanges[0]["user_text"]
             .as_str()
             .unwrap()
-            .contains(SILENT_MEMORY_POLICY)
+            .contains(SILENT_SENSEN_POLICY)
     );
     gw.stop().await;
     mock.stop().await;
@@ -1308,6 +1309,293 @@ async fn test_invalid_extraction_output_does_not_break_chat() {
     let stats = get_stats(&gw).await;
     assert_eq!(stats["facts"], 0);
     assert_eq!(stats["exchanges"], 1);
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_session_summary_injection_and_automatic_linking() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = false;
+        config.session_summary = true;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+    })
+    .await;
+    gw.state
+        .store
+        .upsert_conversation_summary("chat-1", "The user is planning a trip to Kyoto.")
+        .expect("seed summary");
+    mock.state.queue_chat(ChatSpec::json("Pack layers."));
+    let response = gw
+        .client
+        .post(gw.url("/v1/chat/completions"))
+        .bearer_auth(TOKEN)
+        .header("x-memory-conversation", "chat-1")
+        .json(&chat_payload(json!([
+            {"role": "user", "content": "What should I pack?"}
+        ])))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let requests = mock.state.chat_requests();
+    let upstream = requests[0].json.as_ref().unwrap()["messages"]
+        .as_array()
+        .unwrap();
+    assert_eq!(upstream.len(), 2);
+    assert_eq!(upstream[0]["role"], "system");
+    let memory = upstream[0]["content"].as_str().unwrap();
+    assert!(memory.starts_with("<long_term_memory>\n"));
+    assert!(memory.contains("Session: The user is planning a trip to Kyoto."));
+    gw.state.wait_for_archives(Duration::from_secs(5)).await;
+    let exchanges: Value = get_authed(&gw, "/memory/exchanges")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(exchanges["exchanges"][0]["conversation_hint"], "chat-1");
+
+    gw.state
+        .store
+        .add_exchange(
+            "Where should I go?",
+            "Consider Kyoto.",
+            Some("chat-auto"),
+            Some(1000),
+        )
+        .expect("seed prior exchange");
+    gw.state
+        .store
+        .upsert_conversation_summary("chat-auto", "The user is considering Kyoto.")
+        .expect("seed linked summary");
+    mock.state.queue_chat(ChatSpec::json("Try the temples."));
+    let linked = post_chat(
+        &gw,
+        &chat_payload(json!([
+            {"role": "user", "content": "Where should I go?"},
+            {"role": "assistant", "content": "Consider Kyoto."},
+            {"role": "user", "content": "What should I pack?"}
+        ])),
+    )
+    .await;
+    assert_eq!(linked.status(), 200);
+    let requests = mock.state.chat_requests();
+    let linked_upstream = requests[1].json.as_ref().unwrap()["messages"]
+        .as_array()
+        .unwrap();
+    let linked_memory = linked_upstream
+        .iter()
+        .find_map(|message| {
+            (message["role"] == "system")
+                .then(|| message["content"].as_str())
+                .flatten()
+        })
+        .expect("linked memory block");
+    assert!(linked_memory.contains("The user is considering Kyoto."));
+    gw.state.wait_for_archives(Duration::from_secs(5)).await;
+    let exchanges: Value = get_authed(&gw, "/memory/exchanges")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let archived = exchanges["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["assistant_text"] == "Try the temples.")
+        .expect("new linked exchange");
+    assert_eq!(archived["conversation_hint"], "chat-auto");
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_unkeyed_session_gets_generated_key_for_later_linking() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = false;
+        config.session_summary = true;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+    })
+    .await;
+    mock.state.queue_chat(ChatSpec::json("Hi there."));
+    let response = post_chat(
+        &gw,
+        &chat_payload(json!([
+            {"role": "user", "content": "Hello"}
+        ])),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    gw.state.wait_for_archives(Duration::from_secs(5)).await;
+    let exchanges: Value = get_authed(&gw, "/memory/exchanges")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let hint = exchanges["exchanges"][0]["conversation_hint"]
+        .as_str()
+        .expect("generated conversation key");
+    assert!(hint.starts_with("auto:"));
+    assert_eq!(
+        gw.state
+            .store
+            .conversation_key_for_pair("Hello", "Hi there.")
+            .expect("lookup paired key")
+            .as_deref(),
+        Some(hint)
+    );
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_context_query_recalls_facts_from_prior_user_turn() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = false;
+        config.session_summary = false;
+        config.recall_turns = 2;
+        config.recent_auto_facts = 0;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+    })
+    .await;
+    gw.state
+        .store
+        .upsert_fact(
+            "The user is planning a trip to Kyoto.",
+            Some("trip"),
+            None,
+            Some("manual"),
+        )
+        .expect("seed trip fact");
+    mock.state.queue_chat(ChatSpec::json("Pack layers."));
+    let response = post_chat(
+        &gw,
+        &chat_payload(json!([
+            {"role": "user", "content": "I am planning a trip to Kyoto."},
+            {"role": "assistant", "content": "That sounds fun."},
+            {"role": "user", "content": "What should I pack?"}
+        ])),
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let requests = mock.state.chat_requests();
+    let upstream = requests[0].json.as_ref().unwrap()["messages"]
+        .as_array()
+        .unwrap();
+    let memory = upstream
+        .iter()
+        .find_map(|message| {
+            (message["role"] == "system")
+                .then(|| message["content"].as_str())
+                .flatten()
+        })
+        .expect("context memory block");
+    assert!(memory.contains("planning a trip to Kyoto"));
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn test_history_conversations_and_consolidate_admin_routes() {
+    let (_dir, mock, gw) = setup_with(|config| {
+        config.auto_extract = false;
+        config.consolidate = true;
+        config.session_summary = true;
+        config.silent_memory = false;
+        config.inject_exchanges = false;
+    })
+    .await;
+    let evidence = gw
+        .state
+        .store
+        .add_evidence_batch(&[NewEvidence {
+            exchange_id: Some(1),
+            model: Some("mock-model".to_string()),
+            key_hint: Some("drink".to_string()),
+            content: "User likes tea.".to_string(),
+            observed_at: 9_999_999_999,
+        }])
+        .expect("seed pending evidence");
+    mock.state.queue_consolidation(
+        json!({
+            "kind": "lasting",
+            "existing": [],
+            "new": [{"key": "drink", "content": "User likes tea."}],
+            "merges": []
+        }),
+        Duration::ZERO,
+    );
+    let response = gw
+        .client
+        .post(gw.url("/memory/consolidate"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let queued: Value = response.json().await.unwrap();
+    assert_eq!(queued, json!({"failed_reset": 0, "queued": true}));
+    gw.state.wait_for_memory_idle(Duration::from_secs(5)).await;
+    let fact = gw
+        .state
+        .store
+        .get_fact_by_key("drink")
+        .expect("get drink fact")
+        .expect("drink fact created");
+    assert_eq!(fact.content, "User likes tea.");
+
+    let history = get_authed(&gw, &format!("/memory/facts/{}/history", fact.id))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(history["fact"]["id"], fact.id);
+    assert_eq!(history["history"], json!([]));
+    assert_eq!(history["evidence_count"], 1);
+    assert_eq!(history["evidence"][0]["role"], "support");
+    assert_eq!(history["evidence"][0]["content"], "User likes tea.");
+    assert_eq!(history["evidence"][0]["exchange_id"], 1);
+    assert_eq!(history["evidence"][0]["evidence_id"], evidence[0]);
+
+    gw.state
+        .store
+        .upsert_conversation_summary("chat-admin", "The user is testing admin routes.")
+        .expect("seed summary");
+    let conversations: Value = get_authed(&gw, "/memory/conversations")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let conversation = &conversations["conversations"][0];
+    assert_eq!(conversation["conversation_key"], "chat-admin");
+    let conversation_id = conversation["id"].as_i64().unwrap();
+    let deleted = gw
+        .client
+        .delete(gw.url(&format!("/memory/conversations/{conversation_id}")))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 200);
+    assert_eq!(
+        deleted.json::<Value>().await.unwrap(),
+        json!({"deleted": true, "id": conversation_id})
+    );
+    let remaining: Value = get_authed(&gw, "/memory/conversations")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(remaining["conversations"], json!([]));
+
+    let stats = get_stats(&gw).await;
+    assert_eq!(stats["schema_version"], 3);
+    assert_eq!(stats["conversations"], 0);
+    assert_eq!(stats["evidence_pending"], 0);
+    assert_eq!(stats["evidence_failed"], 0);
     gw.stop().await;
     mock.stop().await;
 }

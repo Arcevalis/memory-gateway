@@ -3,13 +3,15 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use common::*;
+use sensen::store::{ConsolidationPlan, NewEvidence, NewFactPlan};
 use serde_json::Value;
 
-const MEMCTL: &str = env!("CARGO_BIN_EXE_memctl");
+const MEMCTL: &str = env!("CARGO_BIN_EXE_sensenctl");
 
-fn run_memctl(
+fn run_sensenctl(
     config_file: &Path,
     home: &Path,
     port: u16,
@@ -20,25 +22,25 @@ fn run_memctl(
     command
         .env_clear()
         .env("HOME", home)
-        .env("MEMORY_CONFIG", config_file)
-        .env("MEMORY_BIND", "127.0.0.1")
-        .env("MEMORY_PORT", port.to_string())
-        .env("MEMORY_GATEWAY_TOKEN", TOKEN)
+        .env("SENSEN_CONFIG", config_file)
+        .env("SENSEN_BIND", "127.0.0.1")
+        .env("SENSEN_PORT", port.to_string())
+        .env("SENSEN_TOKEN", TOKEN)
         .args(args);
     if let Some(url) = admin_url {
-        command.env("MEMORY_ADMIN_URL", url);
+        command.env("SENSEN_ADMIN_URL", url);
     }
-    command.output().expect("run memctl")
+    command.output().expect("run sensenctl")
 }
 
 fn stdout_json(output: &Output) -> Value {
     assert!(
         output.status.success(),
-        "memctl failed: stdout={} stderr={}",
+        "sensenctl failed: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("memctl stdout JSON")
+    serde_json::from_slice(&output.stdout).expect("sensenctl stdout JSON")
 }
 
 fn stderr_text(output: &Output) -> String {
@@ -46,10 +48,10 @@ fn stderr_text(output: &Output) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_memctl_commands_and_error_shapes() {
+async fn test_sensenctl_commands_and_error_shapes() {
     let mock = MockUpstream::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let config = test_config(&mock.url, dir.path().join("memory.sqlite3"));
+    let config = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
     let gw = GatewayServer::start(config).await;
     let port: u16 = gw
         .url
@@ -58,12 +60,12 @@ async fn test_memctl_commands_and_error_shapes() {
         .unwrap()
         .parse()
         .expect("gateway port");
-    let config_file = dir.path().join("gateway.env");
+    let config_file = dir.path().join("sensen.env");
     std::fs::write(&config_file, "# test config\n").unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -85,7 +87,7 @@ async fn test_memctl_commands_and_error_shapes() {
     assert_eq!(added["fact"]["pinned"], true);
     assert_eq!(added["fact"]["source"], "manual");
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -96,7 +98,7 @@ async fn test_memctl_commands_and_error_shapes() {
     assert_eq!(listed["facts"].as_array().unwrap().len(), 1);
     assert_eq!(listed["facts"][0]["id"], fact_id);
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -108,7 +110,7 @@ async fn test_memctl_commands_and_error_shapes() {
 
     // Updating a keyed fact without --pinned/--unpinned preserves its pinned
     // state (and the fact id).
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -120,7 +122,7 @@ async fn test_memctl_commands_and_error_shapes() {
     assert_eq!(updated["fact"]["pinned"], true);
     assert_eq!(updated["fact"]["content"], "User prefers imperial units.");
 
-    let output = run_memctl(&config_file, &home, port, &["stats"], None);
+    let output = run_sensenctl(&config_file, &home, port, &["stats"], None);
     let stats = stdout_json(&output);
     assert_eq!(stats["facts"], 1);
     assert_eq!(stats["exchanges"], 0);
@@ -135,7 +137,7 @@ async fn test_memctl_commands_and_error_shapes() {
     assert!(inserted);
     let exchange_id = exchange_id.unwrap();
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -147,7 +149,7 @@ async fn test_memctl_commands_and_error_shapes() {
     assert_eq!(listed["exchanges"][0]["user_text"], "Question?");
 
     let export_path: PathBuf = dir.path().join("memory-export.json");
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -169,7 +171,7 @@ async fn test_memctl_commands_and_error_shapes() {
         & 0o777;
     assert_eq!(mode, 0o600);
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -183,18 +185,18 @@ async fn test_memctl_commands_and_error_shapes() {
     let output = Command::new(MEMCTL)
         .env_clear()
         .env("HOME", &home)
-        .env("MEMORY_CONFIG", &config_file)
-        .env("MEMORY_BIND", "0.0.0.0")
-        .env("MEMORY_PORT", port.to_string())
-        .env("MEMORY_GATEWAY_TOKEN", TOKEN)
+        .env("SENSEN_CONFIG", &config_file)
+        .env("SENSEN_BIND", "0.0.0.0")
+        .env("SENSEN_PORT", port.to_string())
+        .env("SENSEN_TOKEN", TOKEN)
         .args(["stats"])
         .output()
-        .expect("run memctl with wildcard bind");
+        .expect("run sensenctl with wildcard bind");
     let stats = stdout_json(&output);
     assert_eq!(stats["facts"], 1);
 
-    // MEMORY_ADMIN_URL override.
-    let output = run_memctl(
+    // SENSEN_ADMIN_URL override.
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -204,7 +206,7 @@ async fn test_memctl_commands_and_error_shapes() {
     let stats = stdout_json(&output);
     assert_eq!(stats["facts"], 1);
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -217,7 +219,7 @@ async fn test_memctl_commands_and_error_shapes() {
         serde_json::json!({"deleted": true, "id": exchange_id})
     );
 
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -228,7 +230,7 @@ async fn test_memctl_commands_and_error_shapes() {
     assert_eq!(deleted, serde_json::json!({"deleted": true, "id": fact_id}));
 
     // HTTP error detail extraction and exit code.
-    let output = run_memctl(&config_file, &home, port, &["add-fact", "   "], None);
+    let output = run_sensenctl(&config_file, &home, port, &["add-fact", "   "], None);
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(1));
     assert!(
@@ -237,12 +239,12 @@ async fn test_memctl_commands_and_error_shapes() {
         stderr_text(&output)
     );
 
-    let output = run_memctl(&config_file, &home, port, &["delete-fact", "999999"], None);
+    let output = run_sensenctl(&config_file, &home, port, &["delete-fact", "999999"], None);
     assert!(!output.status.success());
     assert!(stderr_text(&output).contains("HTTP 404: fact not found"));
 
     // Unreachable admin URL -> "request failed" and exit 1.
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -257,7 +259,7 @@ async fn test_memctl_commands_and_error_shapes() {
     );
 
     // Mutually exclusive pin flags are rejected by the parser (argparse exit 2).
-    let output = run_memctl(
+    let output = run_sensenctl(
         &config_file,
         &home,
         port,
@@ -266,6 +268,106 @@ async fn test_memctl_commands_and_error_shapes() {
     );
     assert!(!output.status.success());
     assert_eq!(output.status.code(), Some(2));
+
+    gw.stop().await;
+    mock.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_sensenctl_history_conversation_and_consolidate_commands() {
+    let mock = MockUpstream::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
+    config.consolidate = true;
+    let gw = GatewayServer::start(config).await;
+    let port: u16 = gw
+        .url
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .expect("gateway port");
+    let config_file = dir.path().join("sensen.env");
+    std::fs::write(&config_file, "# test config\n").unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let evidence = gw
+        .state
+        .store
+        .add_evidence_batch(&[NewEvidence {
+            exchange_id: Some(3),
+            model: Some("mock-model".to_string()),
+            key_hint: Some("drink".to_string()),
+            content: "User likes tea.".to_string(),
+            observed_at: 9_999_999_999,
+        }])
+        .expect("seed evidence");
+    gw.state
+        .store
+        .apply_consolidation_plan(&ConsolidationPlan {
+            evidence_id: evidence[0],
+            observed_at: 9_999_999_999,
+            creates: vec![NewFactPlan {
+                key: Some("drink".to_string()),
+                content: "User likes tea.".to_string(),
+            }],
+            ..ConsolidationPlan::default()
+        })
+        .expect("create fact");
+    let fact = gw
+        .state
+        .store
+        .get_fact_by_key("drink")
+        .expect("get fact")
+        .expect("fact exists");
+    gw.state
+        .store
+        .upsert_conversation_summary("chat-cli", "The user likes tea.")
+        .expect("seed summary");
+
+    let output = run_sensenctl(
+        &config_file,
+        &home,
+        port,
+        &["history-fact", &fact.id.to_string()],
+        None,
+    );
+    let history = stdout_json(&output);
+    assert_eq!(history["fact"]["key"], "drink");
+    assert_eq!(history["evidence_count"], 1);
+    assert_eq!(history["evidence"][0]["content"], "User likes tea.");
+    assert_eq!(history["history"].as_array().unwrap().len(), 0);
+
+    let output = run_sensenctl(
+        &config_file,
+        &home,
+        port,
+        &["list-conversations", "--limit", "10"],
+        None,
+    );
+    let listed = stdout_json(&output);
+    assert_eq!(listed["conversations"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["conversations"][0]["conversation_key"], "chat-cli");
+    let conversation_id = listed["conversations"][0]["id"].as_i64().unwrap();
+
+    let output = run_sensenctl(
+        &config_file,
+        &home,
+        port,
+        &["delete-conversation", &conversation_id.to_string()],
+        None,
+    );
+    assert_eq!(
+        stdout_json(&output),
+        serde_json::json!({"deleted": true, "id": conversation_id})
+    );
+
+    let output = run_sensenctl(&config_file, &home, port, &["consolidate"], None);
+    let queued = stdout_json(&output);
+    assert_eq!(queued["failed_reset"], 0);
+    assert_eq!(queued["queued"], true);
+    gw.state.wait_for_memory_idle(Duration::from_secs(5)).await;
 
     gw.stop().await;
     mock.stop().await;

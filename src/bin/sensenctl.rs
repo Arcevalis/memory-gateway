@@ -1,16 +1,16 @@
-//! memctl: authenticated admin CLI for the memory gateway.
+//! sensenctl: authenticated admin CLI for SenSen.
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use memory_gateway::config::{Config, expand_tilde};
 use reqwest::{Client, Method, Url};
+use sensen::config::{Config, expand_tilde};
 use serde_json::{Map, Value};
 
 #[derive(Parser, Debug)]
-#[command(name = "memctl", about = "Administer the memory gateway.")]
+#[command(name = "sensenctl", about = "Administer SenSen.")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -40,6 +40,9 @@ enum Commands {
     /// Delete an explicit fact
     #[command(name = "delete-fact")]
     DeleteFact { id: i64 },
+    /// Show a fact's change history and evidence
+    #[command(name = "history-fact")]
+    HistoryFact { id: i64 },
     /// List archived exchanges
     #[command(name = "list-exchanges")]
     ListExchanges {
@@ -49,6 +52,19 @@ enum Commands {
     /// Delete an archived exchange
     #[command(name = "delete-exchange")]
     DeleteExchange { id: i64 },
+    /// List conversation summaries
+    #[command(name = "list-conversations")]
+    ListConversations {
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
+        #[arg(long, default_value_t = 0)]
+        offset: i64,
+    },
+    /// Delete a conversation summary
+    #[command(name = "delete-conversation")]
+    DeleteConversation { id: i64 },
+    /// Retry failed evidence and drain pending consolidation
+    Consolidate,
     /// Search facts and exchanges
     Search {
         query: String,
@@ -64,7 +80,7 @@ enum Commands {
 }
 
 fn admin_url(config: &Config) -> String {
-    let override_url = std::env::var("MEMORY_ADMIN_URL")
+    let override_url = std::env::var("SENSEN_ADMIN_URL")
         .unwrap_or_default()
         .trim()
         .to_owned();
@@ -239,6 +255,15 @@ async fn run(cli: Cli) -> Option<Value> {
             )
             .await,
         ),
+        Commands::HistoryFact { id } => Some(
+            request(
+                &client,
+                Method::GET,
+                url_for(&base, &format!("/memory/facts/{id}/history"), &[]),
+                None,
+            )
+            .await,
+        ),
         Commands::ListExchanges { limit } => Some(
             request(
                 &client,
@@ -253,6 +278,37 @@ async fn run(cli: Cli) -> Option<Value> {
                 &client,
                 Method::DELETE,
                 url_for(&base, &format!("/memory/exchanges/{id}"), &[]),
+                None,
+            )
+            .await,
+        ),
+        Commands::ListConversations { limit, offset } => Some(
+            request(
+                &client,
+                Method::GET,
+                url_for(
+                    &base,
+                    "/memory/conversations",
+                    &[("limit", limit.to_string()), ("offset", offset.to_string())],
+                ),
+                None,
+            )
+            .await,
+        ),
+        Commands::DeleteConversation { id } => Some(
+            request(
+                &client,
+                Method::DELETE,
+                url_for(&base, &format!("/memory/conversations/{id}"), &[]),
+                None,
+            )
+            .await,
+        ),
+        Commands::Consolidate => Some(
+            request(
+                &client,
+                Method::POST,
+                url_for(&base, "/memory/consolidate", &[]),
                 None,
             )
             .await,

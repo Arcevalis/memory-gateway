@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use common::*;
 use futures_util::StreamExt;
-use memory_gateway::config::Config;
+use sensen::config::Config;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -18,7 +18,7 @@ async fn setup_with(
 ) -> (tempfile::TempDir, MockUpstream, GatewayServer) {
     let mock = MockUpstream::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let mut config = test_config(&mock.url, dir.path().join("memory.sqlite3"));
+    let mut config = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
     adjust(&mut config);
     let gw = GatewayServer::start(config).await;
     (dir, mock, gw)
@@ -508,7 +508,7 @@ async fn test_large_body_gate_boundary_at_large_body_bytes() {
     })
     .await;
 
-    // Exactly MEMORY_LARGE_BODY_BYTES is not gated, so two such parses overlap
+    // Exactly SENSEN_LARGE_BODY_BYTES is not gated, so two such parses overlap
     // at the upstream.
     for _ in 0..2 {
         let mut spec = ChatSpec::json("exact");

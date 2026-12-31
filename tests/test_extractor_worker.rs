@@ -23,10 +23,13 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use memory_gateway::config::Config;
-use memory_gateway::extractor::{ConversationEntry, EXTRACTION_SYSTEM_PROMPT, MemoryExtractor};
-use memory_gateway::store::{Fact, MemoryStore};
-use memory_gateway::upstream::UpstreamClient;
+use sensen::config::Config;
+use sensen::consolidation::{
+    CONSOLIDATION_MARKER, CONSOLIDATION_SYSTEM_PROMPT, MERGE_CONFIRM_MARKER,
+};
+use sensen::extractor::{ConversationEntry, EXTRACTION_SYSTEM_PROMPT, MemoryExtractor};
+use sensen::store::{Fact, MemoryStore};
+use sensen::upstream::UpstreamClient;
 
 // ----- Mock upstream -----
 
@@ -255,7 +258,7 @@ impl Drop for Mock {
 
 fn temp_store() -> (TempDir, MemoryStore) {
     let dir = tempfile::tempdir().expect("create temp dir");
-    let store = MemoryStore::open(dir.path().join("memory.sqlite3")).expect("open temp store");
+    let store = MemoryStore::open(dir.path().join("sensen.sqlite3")).expect("open temp store");
     (dir, store)
 }
 
@@ -263,6 +266,9 @@ fn config_for(url: &str) -> Config {
     Config {
         upstream: url.to_string(),
         extract_model: "extract-model".to_string(),
+        consolidate: false,
+        session_summary: false,
+        recall_turns: 0,
         ..Config::default()
     }
 }
@@ -602,6 +608,200 @@ async fn worker_processes_jobs_one_at_a_time_in_fifo_order() {
         .expect("job_2 fact");
     assert_eq!(job_2.content, "Fact from job 2.");
 
+    extractor.close().await;
+}
+
+#[tokio::test]
+async fn worker_consolidates_candidates_and_stores_conversation_summary() {
+    let (_dir, store) = temp_store();
+    let mock = Mock::start().await;
+    let seeded = store
+        .upsert_fact("User likes tea.", Some("drink"), None, Some("auto"))
+        .expect("seed drink fact");
+    let observed_at = 9_999_999_999i64;
+
+    mock.queue(Spec::ok_update(json!({
+        "remember": [
+            {"key": "drink", "content": "User likes coffee."},
+            {"key": "color", "content": "User's favorite color is teal."}
+        ],
+        "forget": [],
+        "summary": "The user is choosing a drink and a favorite color."
+    })));
+    mock.queue(Spec::ok_update(json!({
+        "kind": "lasting",
+        "existing": [
+            {"fact_id": "O1", "effect": "changes", "content": "User likes coffee."}
+        ],
+        "new": [],
+        "merges": []
+    })));
+    mock.queue(Spec::ok_update(json!({
+        "kind": "lasting",
+        "existing": [
+            {"fact_id": "O1", "effect": "unrelated"}
+        ],
+        "new": [
+            {"key": "color", "content": "User's favorite color is teal."}
+        ],
+        "merges": []
+    })));
+
+    let mut config = config_for(&mock.url);
+    config.consolidate = true;
+    config.session_summary = true;
+    let extractor = extractor_for(config, &store, &mock.url);
+    extractor.submit_archived(
+        conversation(&[
+            ("user", "I now like coffee, and my favorite color is teal."),
+            ("assistant", "Noted."),
+        ]),
+        None,
+        Some(42),
+        Some("chat-1".to_string()),
+        Some(observed_at),
+    );
+    extractor.wait_idle(Some(Duration::from_secs(10))).await;
+    assert_eq!(extractor.pending(), 0);
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3, "extraction plus two consolidation calls");
+    let extraction = requests[0].json.as_ref().expect("extraction json");
+    assert_eq!(
+        extraction["messages"][0]["content"],
+        json!(EXTRACTION_SYSTEM_PROMPT)
+    );
+    let extraction_prompt = extraction["messages"][1]["content"]
+        .as_str()
+        .expect("extraction user prompt");
+    assert!(extraction_prompt.contains("Prior conversation summary:\n(none)"));
+    assert!(extraction_prompt.contains("Summary limit: 1000 characters."));
+
+    for request in &requests[1..] {
+        let body = request.json.as_ref().expect("consolidation json");
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!(CONSOLIDATION_SYSTEM_PROMPT)
+        );
+        assert!(
+            body["messages"][1]["content"]
+                .as_str()
+                .expect("consolidation user prompt")
+                .contains("[F1]")
+        );
+    }
+
+    let drink = store
+        .get_fact_by_key("drink")
+        .expect("get drink")
+        .expect("drink exists");
+    assert_eq!(drink.id, seeded.id);
+    assert_eq!(drink.content, "User likes coffee.");
+    let history = store.history_for_fact(drink.id).expect("drink history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].previous_content.as_deref(),
+        Some("User likes tea.")
+    );
+    assert_eq!(history[0].new_content, "User likes coffee.");
+    assert_eq!(history[0].operation, "update");
+    let color = store
+        .get_fact_by_key("color")
+        .expect("get color")
+        .expect("color exists");
+    assert_eq!(color.content, "User's favorite color is teal.");
+    assert_eq!(store.evidence_count(drink.id).expect("drink evidence"), 1);
+    assert_eq!(store.evidence_count(color.id).expect("color evidence"), 1);
+    let stats = store.stats().expect("stats");
+    assert_eq!(
+        (stats.facts, stats.evidence_pending, stats.evidence_failed),
+        (2, 0, 0)
+    );
+    let conversation = store
+        .get_conversation_by_key("chat-1")
+        .expect("get conversation")
+        .expect("conversation exists");
+    assert_eq!(
+        conversation.summary,
+        "The user is choosing a drink and a favorite color."
+    );
+    extractor.close().await;
+}
+
+#[tokio::test]
+async fn worker_requires_merge_confirmation_before_removing_a_fact() {
+    let (_dir, store) = temp_store();
+    let mock = Mock::start().await;
+    let keep = store
+        .upsert_fact("User likes tea.", Some("tea_a"), None, Some("auto"))
+        .expect("keep fact");
+    let duplicate = store
+        .upsert_fact("User enjoys tea.", Some("tea_b"), None, Some("auto"))
+        .expect("duplicate fact");
+    let observed_at = 9_999_999_999i64;
+
+    mock.queue(Spec::ok_update(json!({
+        "remember": [{"key": "tea_a", "content": "User likes tea."}],
+        "forget": [],
+        "summary": ""
+    })));
+    mock.queue(Spec::ok_update(json!({
+        "kind": "lasting",
+        "existing": [
+            {"fact_id": "O1", "effect": "repeats"},
+            {"fact_id": "O2", "effect": "repeats"}
+        ],
+        "new": [],
+        "merges": [{"keep": "O1", "merge": ["O2"]}]
+    })));
+    mock.queue(Spec::ok_content(r#"{"decision":"merge"}"#));
+
+    let mut config = config_for(&mock.url);
+    config.consolidate = true;
+    let extractor = extractor_for(config, &store, &mock.url);
+    extractor.submit_archived(
+        conversation(&[("user", "I still like tea."), ("assistant", "Noted.")]),
+        None,
+        Some(1),
+        Some("chat-merge".to_string()),
+        Some(observed_at),
+    );
+    extractor.wait_idle(Some(Duration::from_secs(15))).await;
+    assert_eq!(extractor.pending(), 0);
+
+    let requests = mock.requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "extraction, consolidation, merge confirmation"
+    );
+    let merge_prompt = requests[2].json.as_ref().expect("merge json")["messages"][1]["content"]
+        .as_str()
+        .expect("merge prompt");
+    assert!(merge_prompt.contains("Fact A:"));
+    assert!(merge_prompt.contains("Fact B:"));
+    let merge_body = requests[2].json.as_ref().expect("merge json");
+    assert!(
+        merge_body["messages"][0]["content"]
+            .as_str()
+            .expect("merge system")
+            .contains(MERGE_CONFIRM_MARKER)
+    );
+    assert!(
+        requests[1].json.as_ref().expect("consolidation json")["messages"][0]["content"]
+            .as_str()
+            .expect("consolidation system")
+            .contains(CONSOLIDATION_MARKER)
+    );
+
+    assert!(
+        store
+            .get_fact(duplicate.id)
+            .expect("get duplicate")
+            .is_none(),
+        "confirmed duplicate must be merged away"
+    );
+    assert!(store.get_fact(keep.id).expect("get keep").is_some());
     extractor.close().await;
 }
 

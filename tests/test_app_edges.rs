@@ -1,10 +1,10 @@
 mod common;
 
 use common::*;
-use memory_gateway::app::{AppError, create_app};
-use memory_gateway::config::Config;
-use memory_gateway::retrieval::SILENT_MEMORY_POLICY;
 use reqwest::Method;
+use sensen::app::{AppError, create_app};
+use sensen::config::Config;
+use sensen::retrieval::SILENT_SENSEN_POLICY;
 use serde_json::{Value, json};
 
 fn chat_payload(messages: Value) -> Value {
@@ -16,7 +16,7 @@ async fn setup_with(
 ) -> (tempfile::TempDir, MockUpstream, GatewayServer) {
     let mock = MockUpstream::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let mut config = test_config(&mock.url, dir.path().join("memory.sqlite3"));
+    let mut config = test_config(&mock.url, dir.path().join("sensen.sqlite3"));
     adjust(&mut config);
     let gw = GatewayServer::start(config).await;
     (dir, mock, gw)
@@ -590,7 +590,7 @@ async fn test_silent_policy_placement_after_system_and_developer() {
     assert_eq!(upstream[0]["content"], "System one.");
     assert_eq!(upstream[1]["content"], "Developer two.");
     assert_eq!(upstream[2]["role"], "system");
-    assert_eq!(upstream[2]["content"], SILENT_MEMORY_POLICY);
+    assert_eq!(upstream[2]["content"], SILENT_SENSEN_POLICY);
     assert_eq!(upstream[3]["role"], "user");
 
     let second = gw
@@ -610,7 +610,7 @@ async fn test_silent_policy_placement_after_system_and_developer() {
         .unwrap();
     assert_eq!(upstream.len(), 2);
     assert_eq!(upstream[0]["role"], "system");
-    assert_eq!(upstream[0]["content"], SILENT_MEMORY_POLICY);
+    assert_eq!(upstream[0]["content"], SILENT_SENSEN_POLICY);
     assert_eq!(upstream[1]["role"], "user");
     gw.stop().await;
     mock.stop().await;
@@ -887,7 +887,7 @@ async fn test_archive_limits_dedupe_and_tool_rules_through_app() {
     })
     .await;
 
-    // 11 chars exceeds MEMORY_MAX_ARCHIVE_CHARS=10 -> not archived.
+    // 11 chars exceeds SENSEN_MAX_ARCHIVE_CHARS=10 -> not archived.
     mock.state.queue_chat(ChatSpec::json("12345678901"));
     let response = gw
         .client
@@ -981,8 +981,12 @@ async fn test_auth_required_for_proxy_and_admin_routes() {
         (Method::GET, "/memory/facts"),
         (Method::POST, "/memory/facts"),
         (Method::DELETE, "/memory/facts/1"),
+        (Method::GET, "/memory/facts/1/history"),
         (Method::GET, "/memory/exchanges"),
         (Method::DELETE, "/memory/exchanges/1"),
+        (Method::GET, "/memory/conversations"),
+        (Method::DELETE, "/memory/conversations/1"),
+        (Method::POST, "/memory/consolidate"),
         (Method::GET, "/memory/search"),
         (Method::GET, "/memory/stats"),
         (Method::GET, "/memory/export"),
@@ -1036,13 +1040,13 @@ async fn test_auth_disabled_mode_and_missing_token_rejection() {
     match create_app(invalid) {
         Err(AppError::Config(message)) => assert_eq!(
             message,
-            "MEMORY_GATEWAY_TOKEN is required unless MEMORY_ALLOW_NO_AUTH=1 is set"
+            "SENSEN_TOKEN is required unless SENSEN_ALLOW_NO_AUTH=1 is set"
         ),
         Err(other) => panic!("unexpected error: {other}"),
         Ok(_) => panic!("missing token should be rejected"),
     }
 
-    // MEMORY_ALLOW_NO_AUTH=1 permits an empty token and all routes bypass auth.
+    // SENSEN_ALLOW_NO_AUTH=1 permits an empty token and all routes bypass auth.
     let mut config = test_config(&mock.url, dir.path().join("no-auth.sqlite3"));
     config.allow_no_auth = true;
     config.token.clear();
@@ -1228,7 +1232,7 @@ async fn test_body_limit_boundaries_and_chunked_oversize_pass_through() {
     })
     .await;
 
-    // Declared length exactly at MEMORY_MAX_BODY_BYTES is parsed and archived.
+    // Declared length exactly at SENSEN_MAX_BODY_BYTES is parsed and archived.
     let exact = payload_of_exact_len(1024);
     let response = post_chat(&gw, &exact).await;
     assert_eq!(response.status(), 200);
