@@ -133,6 +133,28 @@ The gateway listens on `0.0.0.0:1234` and forwards to
 `http://127.0.0.1:8181` by default. Both are configurable; see
 [Configuration](#configuration).
 
+### Local deploy profiles
+
+Two optional host adapters under `deploy/` start a local llama.cpp model on
+loopback and then run SenSen on the normal port:
+
+- `deploy/qwen4/start_stack.sh` uses the Qwen4 launcher at
+  `/home/devin/Desktop/start_qwen4.sh`.
+- `deploy/ajax/start_stack.sh` uses `deploy/ajax/start_ajax.sh` for Ajax-9B
+  (`--alias Ajax`). Its GGUF files live on the blue drive at
+  `/mnt/blue/lmstudio-models/pewdsiepie/Ajax-9B-GGUF` and load through the
+  same LM Studio CUDA llama.cpp backend as the other local launchers.
+
+Both profiles use the default SenSen config/database and port 1234, so stop one
+before starting the other. Each supports `--status` and `--stop`, and checks
+`/v1/models` so it refuses to reuse a loopback port serving a different model.
+`start_ajax.sh` can also be run directly for a standalone model server (its
+default direct port is 1234; the stack adapter supplies the model port from
+`SENSEN_UPSTREAM`, default 8181). Useful Ajax overrides include
+`AJAX_MODEL_DIR`, `AJAX_PORT`, `AJAX_BIND`, `AJAX_CTX`, `AJAX_NGL`, `AJAX_FIT`,
+`AJAX_SPEC_TOKENS`, `AJAX_VISION`, and `AJAX_BACKEND`; for example
+`AJAX_CTX=16384 ./deploy/ajax/start_stack.sh`.
+
 ## Upstream Setup
 
 SenSen works with any server that speaks the OpenAI chat-completions API

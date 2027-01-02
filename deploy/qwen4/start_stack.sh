@@ -7,6 +7,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 QWEN4_SCRIPT="${QWEN4_SCRIPT:-/home/devin/Desktop/start_qwen4.sh}"
 LLAMA_PIDFILE="/tmp/llama-qwen4.pid"
+MODEL_ALIAS="${QWEN4_ALIAS:-qwen4-35b-abliterated}"
 GATEWAY_PIDFILE="/tmp/sensen.pid"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/sensen"
 CONFIG_FILE="${SENSEN_CONFIG:-$CONFIG_DIR/sensen.env}"
@@ -94,6 +95,10 @@ resolve_upstream() {
     fi
   fi
   return 1
+}
+
+model_alias_matches() {
+  curl -fsS -m 2 "http://127.0.0.1:${MODEL_PORT}/v1/models" 2>/dev/null | grep -Fq "\"${MODEL_ALIAS}\""
 }
 
 # Generate a 64-hex-character token from /dev/urandom; no openssl required.
@@ -196,6 +201,13 @@ status_stack() {
   if resolve_upstream; then
     model_code="$(http_code "http://127.0.0.1:${MODEL_PORT}/health")"
     log "Model port ${MODEL_PORT}: /health HTTP ${model_code:-000}"
+    if [[ "$model_code" == "200" ]]; then
+      if model_alias_matches; then
+        log "Model alias: ${MODEL_ALIAS} (matches)"
+      else
+        log "ERROR: model port ${MODEL_PORT} is serving a different model (expected alias ${MODEL_ALIAS})."
+      fi
+    fi
   else
     log "Stack launcher only manages a local upstream at http://127.0.0.1:<port>."
   fi
@@ -240,19 +252,29 @@ run_start() {
 
   model_code="$(http_code "http://127.0.0.1:${MODEL_PORT}/health")"
   if [[ "$model_code" == "200" ]]; then
-    log "Model server already healthy on 127.0.0.1:${MODEL_PORT}; reusing it."
+    if model_alias_matches; then
+      log "Qwen4 model already healthy on 127.0.0.1:${MODEL_PORT}; reusing it."
+    else
+      log "ERROR: port ${MODEL_PORT} is serving a different model (expected alias '${MODEL_ALIAS}')."
+      log "       Stop the other stack first; a profile does not take over another model's port."
+      exit 1
+    fi
   else
+    if [[ -n "$model_code" && "$model_code" != "000" ]]; then
+      log "ERROR: port ${MODEL_PORT} is already responding (HTTP ${model_code}); stop it first."
+      exit 1
+    fi
     if [[ ! -f "$QWEN4_SCRIPT" ]]; then
       log "ERROR: model launcher not found: $QWEN4_SCRIPT"
       exit 1
     fi
-    log "Starting model server on 127.0.0.1:${MODEL_PORT}..."
-    if ! QWEN4_PORT="$MODEL_PORT" QWEN4_BIND="127.0.0.1" bash "$QWEN4_SCRIPT"; then
+    log "Starting Qwen4 model server on 127.0.0.1:${MODEL_PORT}..."
+    if ! QWEN4_PORT="$MODEL_PORT" QWEN4_BIND="127.0.0.1" QWEN4_ALIAS="$MODEL_ALIAS" bash "$QWEN4_SCRIPT"; then
       log "ERROR: model launcher failed."
       exit 1
     fi
-    if [[ "$(http_code "http://127.0.0.1:${MODEL_PORT}/health")" != "200" ]]; then
-      log "ERROR: model server is not healthy after launch."
+    if [[ "$(http_code "http://127.0.0.1:${MODEL_PORT}/health")" != "200" ]] || ! model_alias_matches; then
+      log "ERROR: Qwen4 model server is not healthy with alias '${MODEL_ALIAS}' after launch."
       exit 1
     fi
   fi
